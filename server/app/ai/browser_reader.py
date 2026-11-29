@@ -15,7 +15,7 @@ manufaiAiKeySet).
 import json
 from typing import Any
 
-from app.ai.claude_reader import ClaudeDrawingReader
+from app.ai.claude_reader import ClaudeDrawingReader, usage_limit_message
 from app.ai.drawing_images import DrawingImages
 from app.ai.drawing_reader import DrawingReaderError
 
@@ -57,8 +57,11 @@ class BrowserClaudeReader(ClaudeDrawingReader):
         self._count(res.get("usage") or {})
         if not res.get("ok"):
             status = int(res.get("status") or 0)
+            err = str(res.get("error") or "")
+            if limit := usage_limit_message(err):
+                raise DrawingReaderError(limit)
             msg = _HTTP_MESSAGES.get(status) or f"The AI service answered with an error ({status})."
-            raise DrawingReaderError(msg + " " + str(res.get("error") or "")[:300])
+            raise DrawingReaderError(msg + " " + err[:300])
         return self._answer(res.get("stop_reason"), str(res.get("text") or ""))
 
     async def _images(self, file: bytes) -> DrawingImages:

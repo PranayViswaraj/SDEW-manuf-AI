@@ -1,0 +1,14 @@
+{
+  "_about": "Non-turned features each drawing's isometric and detail views show, checked by eye against the drawings (2026-11-29). Used by app.ai.evaluate to score the AI's 3D analysis (drawing.shape_3d.solid): every kind listed must be found, and no other kind may be added. Sizes are reported for inspection, not scored here.",
+  "3227C07701": {
+    "kinds": ["face_groove"],
+    "note": "O-ring groove in the flange (Ø38) end face, DETAIL-B 2:1: 2.79 +0.13 deep, 3.94 +0.51 wide, 5° walls, R0.2; Ø31.88 ±0.25 on SECTION A-A."
+  },
+  "3216C11701": {
+    "kinds": ["saddle", "cross_hole"],
+    "note": "Tube Ø25/Ø19 x 50: one end cut by an R15.5 cylinder (pipe joint, saddle); tapered cross hole Ø16.5/Ø19.5 +0.5/-0.2, 7°±1° (SECTION A-A)."
+  },
+  "1816C01001": { "kinds": [], "note": "Turned sleeve, flared bore mouth (cone): nothing off the lathe." },
+  "1627C00501": { "kinds": [], "note": "Turned sleeve with a 33° mouth: nothing off the lathe." },
+  "3773480M01": { "kinds": [], "note": "Plain ring with 15° chamfers both ends: nothing off the lathe." }
+}

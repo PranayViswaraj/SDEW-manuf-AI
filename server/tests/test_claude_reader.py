@@ -317,3 +317,29 @@ def test_a_cut_off_answer_is_tried_once_more_one_effort_lower() -> None:
     assert efforts == ["max", "xhigh", "max"]  # the retry only for the cut-off call
     assert fake.calls[0]["max_tokens"] == 128000
     assert result.table.features[0].fields["diameter"].ai == 22.22
+
+
+def test_a_workspace_usage_limit_is_said_plainly() -> None:
+    from app.ai.claude_reader import usage_limit_message
+
+    api = (
+        "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': "
+        "'You have reached your specified workspace API usage limits. You will regain access on "
+        "2026-12-01 at 00:00 UTC.'}}"
+    )
+    msg = usage_limit_message(api)
+    assert msg is not None and "usage limit" in msg and "2026-12-01 at 00:00 UTC" in msg
+    assert "Nothing was charged" in msg
+    assert usage_limit_message("Error code: 529 overloaded") is None
+
+    class Limited:
+        class beta:  # noqa: N801 - mirrors the SDK
+            class messages:  # noqa: N801
+                @staticmethod
+                def stream(**_: Any) -> Any:
+                    raise RuntimeError(api)
+
+    with pytest.raises(DrawingReaderError, match="usage limit.*2026-12-01"):
+        ClaudeDrawingReader(model="claude-sonnet-5-5", client=Limited(), tiles=False).read_report(
+            PDF
+        )

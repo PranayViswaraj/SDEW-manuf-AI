@@ -79,6 +79,22 @@ def drawing_block(content: bytes) -> dict[str, Any]:
     return {"type": kind, "source": {"type": "base64", "media_type": mtype, "data": data}}
 
 
+_REGAIN = re.compile(r"regain access on ([0-9-]+ at [0-9:]+ UTC)", re.I)
+
+
+def usage_limit_message(text: str) -> str | None:
+    """A plain message when the Anthropic workspace has reached its spending limit, else None."""
+    if "usage limit" not in text.lower():
+        return None
+    when = _REGAIN.search(text)
+    return (
+        "The Anthropic workspace of this API key has reached its usage limit"
+        + (f" (access returns on {when.group(1)})" if when else "")
+        + ". Raise the limit in the Anthropic Console (Settings > Limits) or wait, then read "
+        "the drawing again. Nothing was charged for this attempt."
+    )
+
+
 class AnswerCutOff(DrawingReaderError):
     """The model used all its answer room (usually thinking) before writing the answer."""
 
@@ -281,6 +297,8 @@ class ClaudeDrawingReader(DrawingReader):
             raise
         except Exception as e:  # network, auth, rate limit: the engineer enters values by hand
             log.warning("AI drawing reader failed: %s", e)
+            if limit := usage_limit_message(str(e)):
+                raise DrawingReaderError(limit) from e
             raise DrawingReaderError(
                 f"The AI drawing reader is not available ({type(e).__name__})."
             ) from e

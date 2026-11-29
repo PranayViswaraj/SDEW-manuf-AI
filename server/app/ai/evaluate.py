@@ -41,6 +41,13 @@ class DrawingScore:
     extra_features: list[str] = field(default_factory=list)
     lathe_call: str = "ok"
     unaccounted: list[str] = field(default_factory=list)
+    # 3D analysis: kinds of non-turned features (face groove, saddle, cross hole ...) the drawing
+    # shows (samples/drawings/known_shapes.json) vs those the AI gave in drawing.shape_3d.solid
+    solid_expected: list[str] = field(default_factory=list)
+    solid_found: list[str] = field(default_factory=list)
+    solid_missed: list[str] = field(default_factory=list)
+    solid_extra: list[str] = field(default_factory=list)
+    cost_usd: float | None = None
     error: str = ""
 
     @property
@@ -146,6 +153,22 @@ def score(
     return s
 
 
+def score_solid(s: DrawingScore, expected: list[str] | None, table: dict[str, Any]) -> None:
+    """Every expected kind of non-turned feature found; no other kind added."""
+    got = [str(f.get("kind")) for f in table.get("solid") or []]
+    s.solid_found = got
+    if expected is None:
+        return
+    s.solid_expected = list(expected)
+    left = list(got)
+    for k in expected:
+        if k in left:
+            left.remove(k)
+        else:
+            s.solid_missed.append(k)
+    s.solid_extra = left
+
+
 def _match(known: list[KnownDrawing], pdf: Path) -> KnownDrawing | None:
     sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
     hit = find_known(known, sha256=sha)
@@ -171,6 +194,10 @@ def summary(scores: list[DrawingScore]) -> dict[str, Any]:
         "missed_features": sum(len(s.missed_features) for s in ok),
         "extra_features": sum(len(s.extra_features) for s in ok),
         "wrong_lathe_calls": sum(1 for s in ok if s.lathe_call != "ok"),
+        "solid_expected": sum(len(s.solid_expected) for s in ok),
+        "solid_missed": sum(len(s.solid_missed) for s in ok),
+        "solid_extra": sum(len(s.solid_extra) for s in ok),
+        "cost_usd": round(sum(s.cost_usd or 0 for s in ok), 2),
     }
 
 
@@ -180,7 +207,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--known", default=str(Path(__file__).parents[3] / "samples/drawings/known_drawings.json")
     )
+    ap.add_argument(
+        "--shapes", default=str(Path(__file__).parents[3] / "samples/drawings/known_shapes.json")
+    )
     ap.add_argument("--out", default="ai-eval.json")
+    ap.add_argument("--save-dir", default="", help="also save each read (table + notes) here")
     a = ap.parse_args(argv)
 
     from app.ai.claude_reader import ClaudeDrawingReader
@@ -190,6 +221,13 @@ def main(argv: list[str] | None = None) -> int:
     key = st.anthropic_api_key.get_secret_value() if st.anthropic_api_key else None
     reader = ClaudeDrawingReader(model=st.ai_model, effort=st.ai_effort, api_key=key)
     known = load_known(a.known)
+    shapes_path = Path(a.shapes)
+    shapes: dict[str, Any] = (
+        json.loads(shapes_path.read_text(encoding="utf-8")) if shapes_path.is_file() else {}
+    )
+    save = Path(a.save_dir) if a.save_dir else None
+    if save:
+        save.mkdir(parents=True, exist_ok=True)
     scores: list[DrawingScore] = []
     for pdf in sorted(Path(a.folder).rglob("*.pdf")):
         k = _match(known, pdf)
@@ -199,7 +237,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"reading {pdf.name} …", flush=True)
         try:
             res = reader.read_report(pdf.read_bytes(), pdf.name, k.part_number)
-            sc = score(k, res.table.model_dump(), res.notes, pdf.name)
+            table = res.table.model_dump()
+            sc = score(k, table, res.notes, pdf.name)
+            score_solid(sc, (shapes.get(k.part_number) or {}).get("kinds"), table)
+            sc.cost_usd = (res.notes.get("usage") or {}).get("cost_usd")
+            if save:
+                (save / f"{k.part_number}.json").write_text(
+                    json.dumps({"file": pdf.name, "table": table, "notes": res.notes}, indent=1),
+                    encoding="utf-8",
+                )
         except Exception as e:  # noqa: BLE001 - report and continue with the next drawing
             sc = DrawingScore(part_number=k.part_number, file=pdf.name, error=str(e))
         scores.append(sc)
@@ -208,10 +254,16 @@ def main(argv: list[str] | None = None) -> int:
             if "Authentication" in sc.error:
                 print("  The API key was rejected: stopping (fix the key, then run again).")
                 break
+            if "usage limit" in sc.error:
+                print("  The API usage limit is reached: stopping (nothing more was charged).")
+                break
         else:
             print(
                 f"  precision {sc.precision:.1%}  recall {sc.recall:.1%}  wrong {len(sc.wrong)}  "
-                f"missed features {len(sc.missed_features)}  to check {len(sc.unaccounted)}"
+                f"missed features {len(sc.missed_features)}  to check {len(sc.unaccounted)}  "
+                f"3D found {sc.solid_found} missed {sc.solid_missed} extra {sc.solid_extra}  "
+                f"${sc.cost_usd}",
+                flush=True,
             )
     report = {
         "summary": summary(scores),
