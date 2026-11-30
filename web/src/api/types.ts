@@ -47,6 +47,7 @@ export type ToolType =
   | 'stopper'
   | 'parting'
   | 'face_groove'
+  | 'id_groove'
   | 'other';
 export const TOOL_TYPES: { value: ToolType; label: string }[] = [
   { value: 'od_rough', label: 'OD rough' },
@@ -58,6 +59,7 @@ export const TOOL_TYPES: { value: ToolType; label: string }[] = [
   { value: 'stopper', label: 'Stopper' },
   { value: 'parting', label: 'Parting' },
   { value: 'face_groove', label: 'Face groove (axial)' },
+  { value: 'id_groove', label: 'Bore groove (internal)' },
   { value: 'other', label: 'Other' },
 ];
 

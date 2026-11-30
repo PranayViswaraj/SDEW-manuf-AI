@@ -808,7 +808,8 @@ def test_cone_geometry_blends_tangentially() -> None:
             "smaller than the hole",
         ),
         (
-            [{"type": "flip"}, {"type": "bore", "diameter": 25.0, "depth": 5.0}],
+            # too small for any drill to leave stock for the boring bar
+            [{"type": "flip"}, {"type": "bore", "diameter": 4.0, "depth": 5.0}],
             "needs a hole to start from",
         ),
         (
@@ -1205,3 +1206,100 @@ def test_a_back_groove_deeper_than_its_diameter_is_refused() -> None:
     res = gen(data, s)
     assert res.text is None
     assert any("Back: Groove diameter 46" in p for p in res.problems)
+
+
+ID_GROOVE_TOOL = ToolInfo("T0909", "id_groove", "BORE GROOVE 3MM", None)
+
+
+def bore_groove_setup() -> dict[str, dict[str, Any]]:
+    s = setup()
+    s["back"] = {"face_stock": 0.5}
+    s["id_groove"] = {
+        "tool_code": "T0909",
+        "rpm": 600,
+        "feed": 0.03,
+        "width": 3.0,
+        "ref_edge": "left",
+    }
+    return s
+
+
+def test_a_bore_groove_is_plunged_outwards_from_inside_the_bore() -> None:
+    data = sleeve()
+    data["features"].append(
+        feat("bore_groove", diameter=28.0, width=3.0, position=20.0, tol_plus=0.1, tol_minus=0.0)
+    )
+    res = gen(data, bore_groove_setup(), tools=[*TOOLS, ID_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    lines = res.text.splitlines()
+    i = lines.index("T0909")
+    # in at X21.025 (0.5 a side inside the Ø22.025 bore it passes), out to Ø28.05 (mid tol)
+    assert lines[i + 1] == "G0X21.025Z2.0M8"
+    body = "\n".join(lines[i:])
+    assert "G0Z-23.0\nG1X28.05F0.03\nG0X21.025\nG0Z2.0" in body
+    assert res.text.index("T0909") > res.text.index("T0505")  # after the bore is finished
+    assert any(o["key"] == "id_groove" for o in res.operations)
+
+
+def test_a_bore_groove_after_turning_around_is_cut_from_the_back() -> None:
+    data = sleeve()
+    data["features"] = [
+        *data["features"][:6],  # face, drill Ø20, OD 30 / 45
+        feat("flip"),
+        feat("bore_groove", diameter=24.0, width=3.0, position=5.0, tol_plus=0.0, tol_minus=0.0),
+    ]
+    # Ø20 x 45 to the tip: full size only to 39 (118° point), short of the 40 back face
+    short = gen(data, bore_groove_setup(), tools=[*TOOLS, ID_GROOVE_TOOL])
+    assert short.text is None
+    assert any("cannot get in. Drill deeper (at least 46.009)" in p for p in short.problems)
+    data["features"][1] = feat("drill", diameter=20.0, depth=50.0, tol_plus=0.1, tol_minus=0.0)
+    res = gen(data, bore_groove_setup(), tools=[*TOOLS, ID_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
+    assert "T0909" not in first
+    assert "G0X19.0Z2.0M8" in second and "G0Z-8.0\nG1X24.0F0.03\nG0X19.0" in second
+
+
+@pytest.mark.parametrize(
+    ("dia", "problem"),
+    [(21.0, "not bigger than the hole"), (46.0, "breaks through the outside")],
+)
+def test_a_bad_bore_groove_is_refused(dia: float, problem: str) -> None:
+    data = sleeve()
+    data["features"].append(
+        feat("bore_groove", diameter=dia, width=3.0, position=20.0, tol_plus=0.0, tol_minus=0.0)
+    )
+    res = gen(data, bore_groove_setup(), tools=[*TOOLS, ID_GROOVE_TOOL])
+    assert res.text is None
+    assert any(problem in p for p in res.problems), res.problems
+
+
+def test_a_back_bore_with_no_drill_on_the_drawing_drills_through_from_the_front() -> None:
+    """832100172 sleeve: Ø30 bore from the front, a Ø35.5 counterbore from the back, no drill
+    on the drawing. The first side drills right through (small enough for both bores), so the
+    back boring bar has a hole to start from."""
+    geo, problems = read_geometry(
+        _side_table(
+            {"type": "od", "diameter": 39.0, "length": 20.0},
+            {"type": "bore", "diameter": 30.0, "depth": 15.0},
+            {"type": "flip"},
+            {"type": "bore", "diameter": 35.5, "depth": 5.0},
+        )
+    )
+    assert problems == [] and geo is not None
+    assert geo.drill == (28.0, 29.4)  # Ø28: 1 mm a side under the Ø30 bore; 20 + point + 1
+    assert geo.through_hole() == 28.0
+    assert any("through the part, so the second clamping can bore" in n for n in geo.notes)
+
+
+def test_a_short_drill_from_the_drawing_gets_a_back_drill() -> None:
+    geo, problems = read_geometry(
+        _side_table(
+            {"type": "drill", "diameter": 20.0, "depth": 10.0},
+            {"type": "flip"},
+            {"type": "bore", "diameter": 26.0, "depth": 8.0},
+        )
+    )
+    assert problems == [] and geo is not None and geo.back is not None
+    assert geo.back.drill == (20.0, 15.2)  # no bigger than the front hole; 8 + 24 x 0.3 point
+    assert any("Second clamping: drill D20" in n for n in geo.notes)

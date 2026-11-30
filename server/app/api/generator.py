@@ -77,7 +77,7 @@ def _proven(request: Request) -> ProvenData:
 
 
 # Used while a machine's tool list is not entered: a common
-# 8-station lathe turret, so a program can be written at once. The validator warns that tool
+# lathe turret layout, so a program can be written at once. The validator warns that tool
 # calls were not checked against the machine; the setter loads or matches these stations.
 STANDARD_TURRET: tuple[ToolInfo, ...] = (
     ToolInfo("T0101", "od_rough", "OD rough CNMG 0.8 (standard turret)", 0.8),
@@ -88,6 +88,7 @@ STANDARD_TURRET: tuple[ToolInfo, ...] = (
     ToolInfo("T0606", "thread", "Thread 60 deg (standard turret)", None),
     ToolInfo("T0707", "parting", "Part-off 3 mm (standard turret)", None),
     ToolInfo("T0808", "face_groove", "Face groove 3 mm (standard turret)", None),
+    ToolInfo("T0909", "id_groove", "Bore groove 3 mm (standard turret)", None),
 )
 
 
@@ -282,6 +283,10 @@ STANDARD_VALUES: dict[tuple[str, str], Any] = {
     ("face_groove", "peck"): 1.0,
     ("face_groove", "retract"): 0.3,
     ("face_groove", "ref_edge"): "outer",
+    ("id_groove", "rpm"): 600,
+    ("id_groove", "feed"): 0.03,
+    ("id_groove", "width"): 3.0,
+    ("id_groove", "ref_edge"): "left",
     ("back", "face_stock"): 1.0,
     ("part", "rpm"): 800,
     ("part", "feed"): 0.05,

@@ -17,6 +17,7 @@ const ROLE: Record<string, ToolRole> = {
   stopper: 'stopper',
   parting: 'part',
   face_groove: 'groove',
+  id_groove: 'groove',
   other: 'unknown',
 };
 
@@ -37,9 +38,12 @@ export function simToolFromApp(t: Tool, setup: GenSetup = {}): SimTool {
   const text = `${t.description} ${t.insert_type}`.toUpperCase();
   const mm = text.match(/(\d+(?:\.\d+)?)\s*MM/);
   const lead = text.match(/(\d+(?:\.\d+)?)/);
-  const op = role === 'part' ? setup.part : role === 'groove' ? setup.groove : undefined;
+  const internal = t.tool_type === 'id_groove';
+  const op =
+    role === 'part' ? setup.part : internal ? setup.id_groove : role === 'groove' ? setup.groove : undefined;
   const edge = op?.ref_edge;
-  const tip = defaultTip(role);
+  // an internal grooving bar cuts outwards (+X) from inside the bore: tip direction 6
+  const tip = internal ? 6 : defaultTip(role);
   return {
     number,
     name: t.description || t.tool_code,

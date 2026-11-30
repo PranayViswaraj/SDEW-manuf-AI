@@ -356,11 +356,15 @@ export function buildTool(tool: number, opName: string, mat: Materials): ToolMod
     shadows(group);
     return { group, axial: true, reach: len + 8, axisY: 0 };
   }
-  if (role === 'bore' || def?.axial) {
+  if (role === 'bore' || def?.axial || def?.internal) {
     const grooveTool = !!def?.axial;
     group.add(insertMesh(shape, mat));
     const bar = grooveTool ? 12 : (def?.barDiameter ?? 12);
-    const yc = grooveTool ? (rMax + rMin) / 2 : def?.tipDirection === 2 ? -(bar / 2 + 0.8) : bar / 2 + 0.8;
+    const yc = grooveTool
+      ? (rMax + rMin) / 2
+      : def?.tipDirection === 2 || def?.tipDirection === 6
+        ? -(bar / 2 + 0.8)
+        : bar / 2 + 0.8;
     const len = 78;
     const barGeo = cylX(bar / 2, bar / 2, len, 32);
     group.add(mesh(barGeo, mat.get('steelDark'), zMax + len / 2 - 2, yc));

@@ -130,6 +130,10 @@ measures. Conventions:
   standard pitch only if you are sure: M8 = 1.25) and give the pitch "source": "ISO coarse".
   Thread length is the full-thread length shown.
 - Undercuts / thread reliefs and grooves: diameter, width and position from the datum face.
+  A groove in the OUTSIDE diameter is a "groove" row (its diameter is below the OD); a groove
+  in the BORE WALL (internal undercut, circlip groove: its diameter is bigger than the bore)
+  is a "bore_groove" row with the same fields. Position is measured from the face of the
+  clamping the row is in (after "flip": from the back face).
 - Geometric tolerances (⊥ perpendicularity, ◎ concentricity, // parallelism, ⌖ position, runout
   ↗): read the symbol, value and datum letter and the feature they point to. They go in
   not_in_table (the table has no field for them) - never drop them.

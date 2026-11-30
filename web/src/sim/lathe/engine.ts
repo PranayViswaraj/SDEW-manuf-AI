@@ -464,6 +464,7 @@ export function compareDrawing(
   };
   const threads = dwg.threads ?? [];
   const grooves = dwg.grooves ?? [];
+  const boreGrooves = dwg.bore_grooves ?? [];
   for (let i = 0; i < mat.n; i++) {
     const z = mat.zOf(i);
     if (z > 0 || z < -dwg.length) {
@@ -528,6 +529,15 @@ export function compareDrawing(
       wantIn = dwg.drill.dia / 2;
       whereIn = `drilled hole Ø${dwg.drill.dia}`;
       skip = z < -dwg.drill.depth + dwg.drill.dia / 2 / Math.tan((59 * Math.PI) / 180) + SHOULDER_SKIP;
+    }
+    const boreGroove = boreGrooves.find((g) => z <= g.z_front && z >= g.z_back);
+    if (boreGroove) {
+      if (z > boreGroove.z_front - SHOULDER_SKIP || z < boreGroove.z_back + SHOULDER_SKIP) skip = true;
+      else {
+        wantIn = boreGroove.dia / 2;
+        whereIn = `bore groove Ø${boreGroove.dia}`;
+        skip = false;
+      }
     }
     if (!skip) {
       if (inn > wantIn + COMPARE_TOL) {

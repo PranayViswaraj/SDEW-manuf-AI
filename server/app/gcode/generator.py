@@ -18,6 +18,8 @@ How the table is read (shown on screen as well):
 - A chamfer or radius applies to the front corner of the OD or bore listed right after it.
   Chamfer: size = length along the axis, angle measured from the axis.
 - Groove: diameter = groove bottom, position = front face to the groove's front wall.
+- Bore groove: the same in the bore wall (diameter bigger than the bore), cut with an internal
+  grooving bar that goes in 0.5 mm a side inside the smallest hole on its way.
 - Thread: metric (M..) on the OD step with the same diameter, from that step's front edge.
 - Drill: centre drill depth from the front face, programmed as entered.
 - Cone (countersink / flare): mouth diameter at the face, angle from the axis and an optional
@@ -138,6 +140,25 @@ OPS: tuple[OpSpec, ...] = (
         "Grooves (plunge)",
         ("groove", "parting"),
         ("groove",),
+        (
+            RPM,
+            Param("feed", "Plunge feed", "mm/rev"),
+            Param("width", "Insert width", "mm"),
+            Param(
+                "ref_edge",
+                "Tool Z offset set on",
+                "",
+                "choice",
+                ("left", "right"),
+                hint="Left = chuck-side edge of the insert, right = front-side edge.",
+            ),
+        ),
+    ),
+    OpSpec(
+        "id_groove",
+        "Bore grooves (internal plunge)",
+        ("id_groove",),
+        (),
         (
             RPM,
             Param("feed", "Plunge feed", "mm/rev"),
@@ -277,6 +298,8 @@ class Groove:
     dia: float
     width: float
     position: float
+    internal: bool = False  # in the bore wall (internal grooving bar), else in the OD
+    entry: float = 0.0  # internal: smallest hole diameter the bar passes on its way in
 
 
 @dataclass
@@ -339,8 +362,11 @@ class Geometry:
             ops.append("finish")
         if self.bores or (b and b.bores):
             ops.append("bore")
-        if self.grooves or (b and b.grooves):
+        every = self.grooves + (b.grooves if b else [])
+        if any(not g.internal for g in every):
             ops.append("groove")
+        if any(g.internal for g in every):
+            ops.append("id_groove")
         if self.threads or (b and b.threads):
             ops.append("thread")
         if self.face_grooves:
@@ -560,12 +586,14 @@ def _parse_side(
                 _num(c.get("diameter"), f"{name} drill diameter", p),
                 _num(c.get("depth"), f"{name} drill depth", p),
             )
-        elif t == "groove":
+        elif t in ("groove", "bore_groove"):
+            what = "bore groove" if t == "bore_groove" else "groove"
             grooves.append(
                 Groove(
-                    _mid(c, _num(c.get("diameter"), f"{name} groove diameter", p)),
-                    _num(c.get("width"), f"{name} groove width", p),
-                    _num(c.get("position"), f"{name} groove position", p),
+                    _mid(c, _num(c.get("diameter"), f"{name} {what} diameter", p)),
+                    _num(c.get("width"), f"{name} {what} width", p),
+                    _num(c.get("position"), f"{name} {what} position", p),
+                    internal=t == "bore_groove",
                 )
             )
         elif t == "thread":
@@ -682,13 +710,44 @@ def read_geometry(
                 f"written there, so the program treats the hole as X{fmt(fallback.hole_x)}, where "
                 f"{fallback.program} faces inside it."
             )
-    if bores and drill is None:
-        drill = standard_drill(min(s.dia for s in bores), -bores[-1].z_back, length)
+    # The second clamping bores (or grooves the bore) from the back face: its boring bar needs a
+    # hole there. Unless the drawing gives a drill for that side, the first clamping drills
+    # right through, small enough for every bore of both ends.
+    back_needs_hole = (
+        back is not None
+        and back.drill is None
+        and (bool(back.bores) or any(g.internal for g in back.grooves))
+    )
+    if (bores or back_needs_hole) and drill is None:
+        smallest = [s.dia for s in bores] + ([s.dia for s in back.bores] if back else [])
+        hole_for = min(smallest) if smallest else None
+        if hole_for is None and back is not None:  # only a bore groove: from its bore size
+            hole_for = min(g.dia for g in back.grooves if g.internal) - 2.0
+        deepest = length if back_needs_hole else -bores[-1].z_back
+        drill = standard_drill(hole_for, deepest, length) if hole_for else None
         if drill is not None:
+            why = (
+                "through the part, so the second clamping can bore from the back"
+                if back_needs_hole
+                else "the drawing shows only the finished bore"
+            )
             notes.append(
-                f"Drill D{fmt(drill[0])} to depth {fmt(drill[1])}: standard choice, the drawing "
-                f"shows only the finished bore (largest 0.5 mm drill leaving at least "
-                f"{BORE_STOCK / 2:g} mm a side to bore). Check the drill on the machine."
+                f"Drill D{fmt(drill[0])} to depth {fmt(drill[1])}: standard choice, {why} "
+                f"(largest 0.5 mm drill leaving at least {BORE_STOCK / 2:g} mm a side to bore). "
+                "Check the drill on the machine."
+            )
+    short = drill is None or drill[1] < length - 1e-9
+    if back is not None and back_needs_hole and back.bores and short:
+        # the first side's drill (from the drawing or the proven program) stops short:
+        # drill the back too, no bigger than the front hole it runs into
+        own = standard_drill(min(s.dia for s in back.bores), -back.bores[-1].z_back, length)
+        if own is not None:
+            dia = min(own[0], drill[0]) if drill else own[0]
+            back.drill = (dia, own[1])
+            notes.append(
+                f"Second clamping: drill D{fmt(dia)} to depth {fmt(own[1])} from the back "
+                "face (standard choice: the back bore needs a hole to start from, and the "
+                "first side's hole does not go through). Check the drill on the machine."
             )
 
     # checks that need every number
@@ -719,7 +778,12 @@ def read_geometry(
     if drill and (drill[0] <= 0 or drill[1] <= 0):
         p.append("Drill diameter and depth must be above 0.")
     for g in grooves:
-        _check_groove(g, _groove_host(g, od, limit_x), length, p, "")
+        if g.internal:
+            reaches = drill is not None and drill[1] >= g.position + g.width - 1e-9
+            hole = drill[0] if drill is not None and reaches else None
+            _check_bore_groove(g, bores, hole, _groove_host(g, od, limit_x), length, p, "")
+        else:
+            _check_groove(g, _groove_host(g, od, limit_x), length, p, "")
     for t in threads:
         if t.pitch <= 0 or t.length <= 0:
             p.append(f"Thread {t.size}: pitch and length must be above 0.")
@@ -778,16 +842,74 @@ def _check_groove(g: Groove, outside: float, length: float, p: list[str], side: 
         p.append(f"{side}Groove at {g.position:g} runs past the end of the part.")
 
 
+def _check_bore_groove(
+    g: Groove,
+    bores: list[Step],
+    hole: float | None,
+    outside: float,
+    length: float,
+    p: list[str],
+    side: str,
+) -> None:
+    """A groove in the bore wall: bigger than the hole it is cut from, inside the OD, and the
+    grooving bar must get there (`entry` = the smallest hole between the face and the groove)."""
+    z_front, z_back = -g.position, -(g.position + g.width)
+    host = next((s for s in bores if s.z_front >= z_front and s.z_back <= z_back), None)
+    inside = host.dia if host else hole
+    what = f"{side}Bore groove Ø{fmt(g.dia)}"
+    if g.width <= 0:
+        p.append(f"{what}: width must be above 0.")
+    if g.position + g.width > length:
+        p.append(f"{what} at {g.position:g} runs past the end of the part.")
+    if inside is None:
+        p.append(
+            f"{what} at {g.position:g}: no bore or drilled hole reaches it in this clamping "
+            "(enter the bore or drill it is cut from)."
+        )
+        return
+    if g.dia <= inside + 1e-9:
+        p.append(f"{what} is not bigger than the hole it is cut in (Ø{fmt(inside)}).")
+    if g.dia >= outside - 1e-9:
+        p.append(f"{what} breaks through the outside (Ø{fmt(outside)}).")
+    passed = [s.dia for s in bores if s.z_front > z_back + 1e-9]
+    if not host and hole is not None:
+        passed.append(hole)
+    g.entry = min([inside, *passed])
+
+
 def _check_back(b: BackSide, geo: Geometry, limit_x: float, p: list[str]) -> None:
     """The second clamping must fit the part the first clamping leaves."""
+
     # what the first clamping left, seen from the back face (Z0 = back face)
-    mirrored = [
-        Step(s.dia, -(geo.length + s.z_back), -(geo.length + s.z_front), Corner(), s.nominal)
-        for s in geo.od
-    ]
+    def mirror(ss: list[Step]) -> list[Step]:
+        return [
+            Step(s.dia, -(geo.length + s.z_back), -(geo.length + s.z_front), Corner(), s.nominal)
+            for s in ss
+        ]
+
+    mirrored = mirror(geo.od)
     for g in b.grooves:
         outside = _groove_host(g, b.od, _groove_host(g, mirrored, limit_x))
-        _check_groove(g, outside, geo.length, p, "Back: ")
+        if g.internal:
+            hole = b.drill[0] if b.drill else geo.through_hole()
+            through_bore = bool(geo.bores) and -geo.bores[-1].z_back >= geo.length - 1e-9
+            if not b.drill and not through_bore and geo.drill and hole is not None:
+                # G74 drills to its tip: the full diameter ends a 118° point short of that
+                full = geo.drill[1] - geo.drill[0] / 2 / math.tan(math.radians(59))
+                if full < geo.length - 1e-9:
+                    p.append(
+                        f"Back: Bore groove Ø{fmt(g.dia)}: the Ø{fmt(geo.drill[0])} drill is full "
+                        f"size only to {fmt(full)} (its point), short of the back face at "
+                        f"{fmt(geo.length)}; the grooving bar cannot get in. Drill deeper (at "
+                        f"least {fmt(geo.length + geo.drill[0] / 2 / math.tan(math.radians(59)))}"
+                        ") or bore through."
+                    )
+                    continue
+            # a bore from the front that runs right through counts, as seen from the back
+            front = [s for s in mirror(geo.bores) if s.z_front >= -1e-9]
+            _check_bore_groove(g, [*b.bores, *front], hole, outside, geo.length, p, "Back: ")
+        else:
+            _check_groove(g, outside, geo.length, p, "Back: ")
     for i, s in enumerate(b.od):
         if s.dia >= limit_x:
             p.append(f"Back OD {s.dia:g} is bigger than the bar.")
@@ -884,6 +1006,12 @@ def drawing_profile(geo: Geometry) -> dict[str, Any]:
         "grooves": [
             {"dia": g.dia, "z_front": -g.position, "z_back": -(g.position + g.width)}
             for g in geo.grooves
+            if not g.internal
+        ],
+        "bore_grooves": [
+            {"dia": g.dia, "z_front": -g.position, "z_back": -(g.position + g.width)}
+            for g in geo.grooves
+            if g.internal
         ],
         "threads": [
             {
@@ -1053,10 +1181,11 @@ def generate(
         if key in vals and vals[key]["width"] <= 0:
             problems.append(f"{OP_BY_KEY[key].label}: width must be above 0.")
     for gr in geo.grooves + (geo.back.grooves if geo.back else []):
-        if "groove" in vals and vals["groove"]["width"] > gr.width + 1e-9:
+        key = "id_groove" if gr.internal else "groove"
+        kind = "bore groove" if gr.internal else "groove"
+        if key in vals and vals[key]["width"] > gr.width + 1e-9:
             problems.append(
-                f"The groove insert ({vals['groove']['width']:g}) is wider than the "
-                f"{gr.width:g} groove."
+                f"The {kind} insert ({vals[key]['width']:g}) is wider than the {gr.width:g} groove."
             )
     if "face_groove" in vals:
         fv = vals["face_groove"]
@@ -1147,8 +1276,12 @@ def generate(
         w.tool_end()
         ops.append(_op("bore", b, f"Rough and finish bore profile N{p}-N{q}"))
 
-    if geo.grooves:
-        _cut_grooves(w, geo.grooves, vals["groove"], xs, c, ops, "")
+    inner = [g for g in geo.grooves if g.internal]
+    if inner:
+        _cut_bore_grooves(w, inner, vals["id_groove"], c, ops, "")
+    outer = [g for g in geo.grooves if not g.internal]
+    if outer:
+        _cut_grooves(w, outer, vals["groove"], xs, c, ops, "")
     if geo.threads:
         _cut_threads(w, geo.threads, vals["thread"], xs, c, ops, "")
 
@@ -1283,8 +1416,12 @@ def _second_clamping(
         )
         ops.append(_op("bore", bv, f"2nd side: back bore, {how}"))
 
-    if b.grooves:
-        _cut_grooves(w, b.grooves, vals["groove"], xo, c, ops, "2nd side: ")
+    inner = [g for g in b.grooves if g.internal]
+    if inner:
+        _cut_bore_grooves(w, inner, vals["id_groove"], c, ops, "2nd side: ")
+    outer = [g for g in b.grooves if not g.internal]
+    if outer:
+        _cut_grooves(w, outer, vals["groove"], xo, c, ops, "2nd side: ")
     if b.threads:
         _cut_threads(w, b.threads, vals["thread"], xo, c, ops, "2nd side: ")
 
@@ -1311,6 +1448,35 @@ def _cut_grooves(
     w.raw(f"G0Z{fmt(c)}")
     w.tool_end()
     ops.append(_op("groove", gv, f"{side}{len(grooves)} groove(s)"))
+
+
+def _cut_bore_grooves(
+    w: "_Writer",
+    grooves: list[Groove],
+    iv: dict[str, Any],
+    c: float,
+    ops: list[dict[str, Any]],
+    side: str,
+) -> None:
+    """Internal grooving bar: in along the bore 0.5 mm a side inside the smallest hole on the
+    way, plunge outwards (+X) to the groove diameter, back to the bore, then out along Z."""
+
+    def xi(g: Groove) -> float:
+        return g.entry - 1.0
+
+    w.tool_start(iv["tool"], iv["rpm"], f"G0X{fmt(xi(grooves[0]))}Z{fmt(c)}")
+    for k, gr in enumerate(grooves):
+        x = xi(gr)
+        if k:
+            w.raw(f"G0X{fmt(x)}")
+        for z in _plunges(-gr.position, gr.width, iv["width"], iv["ref_edge"]):
+            w.raw(f"G0Z{fmt(z)}")
+            w.raw(f"G1X{fmt(gr.dia)}F{fmt(iv['feed'])}")
+            w.raw(f"G0X{fmt(x)}")
+        w.raw(f"G0Z{fmt(c)}")
+    w.tool_end()
+    what = "; ".join(f"Ø{fmt(g.dia)} x {fmt(g.width)} at {fmt(g.position)}" for g in grooves)
+    ops.append(_op("id_groove", iv, f"{side}bore groove {what}"))
 
 
 def _cut_threads(

@@ -104,6 +104,8 @@ export interface DrawingProfile {
   bores: DrawingStep[];
   drill?: { dia: number; depth: number } | null;
   grooves?: { dia: number; z_front: number; z_back: number }[];
+  /** Grooves in the bore wall (diameter bigger than the bore). */
+  bore_grooves?: { dia: number; z_front: number; z_back: number }[];
   threads?: { major: number; pitch: number; z_front: number; z_back: number }[];
 }
 

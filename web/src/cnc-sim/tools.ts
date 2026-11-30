@@ -11,7 +11,13 @@
 import type { SimTool } from '../sim/lathe/types';
 
 /** A resolved tool: `axial` = face-groove blade that cuts along Z (its X word is the outer edge). */
-export type CncTool = SimTool & { axial?: boolean; assumed?: boolean; insertNamed?: boolean };
+export type CncTool = SimTool & {
+  axial?: boolean;
+  /** internal grooving bar (cuts outwards from inside the bore) */
+  internal?: boolean;
+  assumed?: boolean;
+  insertNamed?: boolean;
+};
 
 type ToolDef = Omit<CncTool, 'number'> & { byOperation?: Record<string, Partial<CncTool>> };
 
@@ -158,6 +164,19 @@ export function toolFromLabel(n: number, opLabel: string): CncTool | null {
       width: w ? Number(w[1]) : 3,
       refEdge: 'right',
       tipDirection: 8,
+    };
+  }
+  if (/(BORE|\bID\b|INT(ERNAL)?)\s*GROOV/.test(t)) {
+    // internal grooving bar: plunges outwards (+X) from inside the bore
+    const w = t.match(/(\d+(?:\.\d+)?)\s*MM/);
+    return {
+      ...common,
+      role: 'groove',
+      internal: true,
+      width: w ? Number(w[1]) : 3,
+      refEdge: 'left',
+      tipDirection: 6,
+      barDiameter: 16,
     };
   }
   if (/PART|GROOV|CUT\s?OFF/.test(t)) {

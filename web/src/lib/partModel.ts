@@ -85,6 +85,7 @@ const TYPE_LABEL: Record<string, string> = {
   drill: 'Drill',
   cone: 'Cone / countersink',
   face_groove: 'Face groove',
+  bore_groove: 'Bore groove',
 };
 
 const val = (c: Cell | undefined) => (c ? (c.value ?? c.ai) : null);
@@ -529,6 +530,45 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
             {
               label: f2(w),
               what: `Groove width (row ${n})`,
+              op: side.op,
+              feature: n,
+              nominal: w,
+              upper: null,
+              lower: null,
+              programmed: null,
+              xWord: false,
+            },
+            c.width,
+          );
+      } else if (f.type === 'bore_groove') {
+        // a groove in the bore wall: the hole is bigger over its width
+        const d = num(c.diameter);
+        const w = num(c.width) ?? 0;
+        const pos = num(c.position) ?? 0;
+        row.nominal = d !== null ? `Ø${d} × ${w} wide (in the bore)` : '';
+        place(-pos, -(pos + w));
+        if (d !== null) {
+          addChar(
+            {
+              label: `Ø${f2(d)}`,
+              what: `Bore groove (row ${n})`,
+              op: side.op,
+              feature: n,
+              nominal: d,
+              upper: tp,
+              lower: tm,
+              programmed: midTol(d, tp, tm),
+              xWord: true,
+            },
+            c.diameter,
+          );
+          holeSpans.push(span(toPart(-pos), toPart(-(pos + w)), midTol(d, tp, tm) / 2));
+        }
+        if (w)
+          addChar(
+            {
+              label: f2(w),
+              what: `Bore groove width (row ${n})`,
               op: side.op,
               feature: n,
               nominal: w,

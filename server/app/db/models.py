@@ -107,6 +107,7 @@ class ToolType(StrEnum):
     STOPPER = "stopper"
     PARTING = "parting"
     FACE_GROOVE = "face_groove"  # axial blade: cuts a groove into an end face along Z
+    ID_GROOVE = "id_groove"  # internal grooving bar: cuts a groove in the bore wall
     OTHER = "other"
 
 

@@ -56,6 +56,18 @@ FEATURE_TYPES: dict[str, tuple[str, list[tuple[str, str, Kind]]]] = {
             *_TOL,
         ],
     ),
+    # A groove cut in the bore wall (internal undercut / circlip groove) with an internal
+    # grooving bar: diameter = groove bottom (bigger than the bore), position = this clamping's
+    # face to the groove's front wall.
+    "bore_groove": (
+        "Bore groove (internal)",
+        [
+            ("diameter", "Diameter", "mm"),
+            ("width", "Width", "mm"),
+            ("position", "Position", "mm"),
+            *_TOL,
+        ],
+    ),
     "thread": (
         "Thread",
         [
