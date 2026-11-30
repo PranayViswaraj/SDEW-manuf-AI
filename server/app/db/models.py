@@ -106,6 +106,7 @@ class ToolType(StrEnum):
     THREAD = "thread"
     STOPPER = "stopper"
     PARTING = "parting"
+    FACE_GROOVE = "face_groove"  # axial blade: cuts a groove into an end face along Z
     OTHER = "other"
 
 

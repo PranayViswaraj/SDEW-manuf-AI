@@ -87,6 +87,7 @@ STANDARD_TURRET: tuple[ToolInfo, ...] = (
     ToolInfo("T0505", "groove", "Groove 3 mm (standard turret)", None),
     ToolInfo("T0606", "thread", "Thread 60 deg (standard turret)", None),
     ToolInfo("T0707", "parting", "Part-off 3 mm (standard turret)", None),
+    ToolInfo("T0808", "face_groove", "Face groove 3 mm (standard turret)", None),
 )
 
 
@@ -275,6 +276,12 @@ STANDARD_VALUES: dict[tuple[str, str], Any] = {
     ("thread", "min_depth"): 0.05,
     ("thread", "finish_allowance"): 0.05,
     ("thread", "finish_passes"): 1,
+    ("face_groove", "rpm"): 600,
+    ("face_groove", "feed"): 0.04,
+    ("face_groove", "width"): 3.0,
+    ("face_groove", "peck"): 1.0,
+    ("face_groove", "retract"): 0.3,
+    ("face_groove", "ref_edge"): "outer",
     ("back", "face_stock"): 1.0,
     ("part", "rpm"): 800,
     ("part", "feed"): 0.05,

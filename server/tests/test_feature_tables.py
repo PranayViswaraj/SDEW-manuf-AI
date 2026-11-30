@@ -167,6 +167,7 @@ def test_schema_lists_all_feature_types(client: TestClient, role_headers: H) -> 
         "groove",
         "thread",
         "drill",
+        "face_groove",
         "cone",
         "flip",
     }

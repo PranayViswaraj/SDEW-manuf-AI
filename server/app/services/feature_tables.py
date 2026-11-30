@@ -75,6 +75,18 @@ FEATURE_TYPES: dict[str, tuple[str, list[tuple[str, str, Kind]]]] = {
             *_TOL,
         ],
     ),
+    # A ring groove cut into the end face of its clamping (O-ring groove), with an axial blade
+    # (G74). Rows before "Turn part around": the front face; after it: the back face.
+    "face_groove": (
+        "Face groove (in the end face)",
+        [
+            # depth first: the tolerance fields belong to it (the tight one on an O-ring groove)
+            ("depth", "Depth into the face", "mm"),
+            ("outer_diameter", "Outer diameter", "mm"),
+            ("inner_diameter", "Inner diameter", "mm"),
+            *_TOL,
+        ],
+    ),
     "flip": ("Turn part around (2nd clamping)", []),
 }
 

@@ -16,6 +16,7 @@ const ROLE: Record<string, ToolRole> = {
   thread: 'thread',
   stopper: 'stopper',
   parting: 'part',
+  face_groove: 'groove',
   other: 'unknown',
 };
 

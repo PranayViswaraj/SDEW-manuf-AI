@@ -179,10 +179,14 @@ The table describes turned geometry from a FRONT FACE (Z0), measuring towards th
 - Bores: largest first going in, each "depth" measured from the front face to the end of that bore.
 - Drilled holes: diameter and depth (to the full diameter, not the drill point). If the drawing
   shows only a bore, do not invent the drill size; leave drill out or null with a question.
-- Face grooves (axial grooves cut into an end face, like an O-ring groove) have no feature-table
-  type: give them as "face_groove" in drawing.shape_3d.solid (so the 3D model shows them) AND
-  describe outer/inner diameter, depth, wall angle and radius in not_in_table. Also name them in
-  shape_3d.non_turned ("face groove, cut with a face-grooving tool").
+- Face grooves (a ring groove cut into an END FACE, like an O-ring groove) are a "face_groove"
+  feature: depth into the face, outer_diameter, inner_diameter (work it out from the radial
+  width if that is what is dimensioned, and say so in evidence); the tolerance fields belong to
+  the DEPTH (e.g. 2.79 +0.13/0 -> tol_plus 0.13, tol_minus 0). Put the row in the clamping
+  whose face it is cut in: after the "flip" row for the back face (add a "flip" row if the
+  part has none, so the part is turned around to cut it), before it for the front face.
+  Tolerances of the diameters and width, wall angles and corner radii go in not_in_table.
+  Also give it as "face_groove" in drawing.shape_3d.solid (the 3D model).
 
 STEP 5b - The contour, point by point in mm (contour, written as JSON text)
 Describe the same part a second, independent way: walk its outline and give every corner as a
@@ -285,8 +289,9 @@ Then check the whole table:
   the side or ends); then check: the summary describes that solid, the envelope is right, both
   ends are described, the turned profile agrees with the isometric (number of steps, which end is
   large, hollow or solid), and EVERY non-turned feature (cross holes, saddle cuts, flats, hexagons,
-  slots, keyways, splines, knurls) and EVERY face groove / recess in an end face is in non_turned
-  AND in solid with every number from the dimensioned views (z from the front face). Every DETAIL
+  slots, keyways, splines, knurls) is in non_turned AND in solid, and EVERY face groove /
+  recess in an end face is a "face_groove" row in the clamping of its face (after "flip" for the
+  back face) AND in solid, with every number from the dimensioned views. Every DETAIL
   view (e.g. DETAIL-B 2:1) shows a feature: check it is in the table or in solid. Correct it in
   "corrected".
 - feature_list names every feature with its key size; add what is missing, fix what is wrong.

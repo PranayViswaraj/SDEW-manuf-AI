@@ -38,7 +38,16 @@ export interface AuditPage {
 
 export type MachineState = 'in_service' | 'maintenance' | 'retired';
 export type ToolType =
-  'od_rough' | 'od_finish' | 'bore' | 'drill' | 'groove' | 'thread' | 'stopper' | 'parting' | 'other';
+  | 'od_rough'
+  | 'od_finish'
+  | 'bore'
+  | 'drill'
+  | 'groove'
+  | 'thread'
+  | 'stopper'
+  | 'parting'
+  | 'face_groove'
+  | 'other';
 export const TOOL_TYPES: { value: ToolType; label: string }[] = [
   { value: 'od_rough', label: 'OD rough' },
   { value: 'od_finish', label: 'OD finish' },
@@ -48,6 +57,7 @@ export const TOOL_TYPES: { value: ToolType; label: string }[] = [
   { value: 'thread', label: 'Thread' },
   { value: 'stopper', label: 'Stopper' },
   { value: 'parting', label: 'Parting' },
+  { value: 'face_groove', label: 'Face groove (axial)' },
   { value: 'other', label: 'Other' },
 ];
 

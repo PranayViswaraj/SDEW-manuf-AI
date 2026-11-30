@@ -148,6 +148,18 @@ export function toolFromLabel(n: number, opLabel: string): CncTool | null {
       drillDiameter: size ? Number(size[1]) : unknownDrill,
       tipDirection: 0,
     };
+  if (/FACE\s*GROOV/.test(t)) {
+    // axial blade: cuts a ring into the end face along Z (its X word is the outer edge)
+    const w = t.match(/(\d+(?:\.\d+)?)\s*MM/);
+    return {
+      ...common,
+      role: 'groove',
+      axial: true,
+      width: w ? Number(w[1]) : 3,
+      refEdge: 'right',
+      tipDirection: 8,
+    };
+  }
   if (/PART|GROOV|CUT\s?OFF/.test(t)) {
     const w = t.match(/(\d+(?:\.\d+)?)\s*MM/);
     return {

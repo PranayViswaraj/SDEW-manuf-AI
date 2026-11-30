@@ -350,10 +350,24 @@ class _Plotter:
             self.res.warn(b.line_no, "G74 from an unknown position was not drawn.")
             return
         x, z = self._target(b)
-        if x is not None and abs(x - (self.s.x or 0.0)) > EPS:
-            self.res.warn(b.line_no, "G74 with an X shift is drawn at the start X only.")
         assert z is not None
-        self._peck(z, _micro(b, "Q"), getattr(self, "_g74_retract", 0.5))
+        x0 = self.s.x or 0.0
+        xs = [x0]
+        di = _micro(b, "P")  # radial shift per plunge (face grooving)
+        if x is not None and abs(x - x0) > EPS:
+            if not di or di <= EPS:
+                self.res.warn(b.line_no, "G74 with an X shift but no P: drawn at the start X.")
+            else:
+                d = -1 if x < x0 else 1
+                xx = x0
+                while (x - xx) * d > EPS and len(xs) < 500:
+                    xx = xx + d * 2 * di if (x - xx) * d > 2 * di + EPS else x
+                    xs.append(xx)
+        for xx in xs:
+            self._move_to(xx, None, "rapid", True)
+            self._peck(z, _micro(b, "Q"), getattr(self, "_g74_retract", 0.5))
+        if len(xs) > 1:
+            self._move_to(x0, None, "rapid", True)
 
     def _g83(self, b: Block) -> None:
         if not self.s.known:

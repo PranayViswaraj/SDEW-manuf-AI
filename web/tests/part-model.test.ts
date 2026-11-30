@@ -153,3 +153,71 @@ describe('point contour', () => {
     expect(m.contourCheck[0]).toContain('At 35.795 mm: contour Ø18.850, table Ø18.800');
   });
 });
+
+describe('face groove (3227C07701)', () => {
+  const data: FeatureTableData = {
+    header: { material_grade: c('EN3A'), bar_diameter: c(40), overall_length: c(67) },
+    features: [
+      { type: 'od', fields: { diameter: c(22.22), length: c(34), tol_plus: c(0.1), tol_minus: c(-0.1) } },
+      { type: 'od', fields: { diameter: c(31), length: c(27), tol_plus: c(0), tol_minus: c(-0.2) } },
+      { type: 'od', fields: { diameter: c(38), length: c(6), tol_plus: c(0), tol_minus: c(0) } },
+      { type: 'flip', fields: {} },
+      {
+        type: 'face_groove',
+        fields: {
+          depth: c(2.79),
+          outer_diameter: c(31.88),
+          inner_diameter: c(24),
+          tol_plus: c(0.13),
+          tol_minus: c(0),
+        },
+      },
+    ],
+  };
+
+  it('is cut after turning the part around, with its depth tolerance', () => {
+    const m = buildPartModel(data);
+    const row = m.op20.find((r) => r.type === 'face_groove');
+    expect(row?.nominal).toBe('Ø31.88 / Ø24 × 2.79 deep, in the back face');
+    const depth = m.chars.find((ch) => ch.what.startsWith('Face groove depth'));
+    expect([depth?.nominal, depth?.upper, depth?.lower]).toEqual([2.79, 0.13, 0]);
+    expect(m.chars.some((ch) => ch.what.startsWith('Face groove outer Ø') && ch.nominal === 31.88)).toBe(
+      true,
+    );
+  });
+
+  it('draws the groove in 3D from the table row, not twice', () => {
+    const m = buildPartModel({
+      ...data,
+      solid: [
+        {
+          kind: 'face_groove',
+          z: null,
+          z_from: null,
+          z_to: null,
+          diameter: 31.9,
+          diameter_end: 24.1,
+          width: null,
+          depth: 2.8,
+          radius: null,
+          across_flats: null,
+          pcd: null,
+          angle: null,
+          tilt: null,
+          count: 1,
+          through: true,
+          end: 'back',
+          evidence: 'AI 3D list',
+        },
+      ],
+    });
+    const grooves = m.solid.filter((f) => f.kind === 'face_groove');
+    expect(grooves).toHaveLength(1);
+    expect([grooves[0].diameter, grooves[0].diameter_end, grooves[0].depth, grooves[0].end]).toEqual([
+      31.88,
+      24,
+      2.79,
+      'back',
+    ]);
+  });
+});

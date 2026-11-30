@@ -84,6 +84,7 @@ const TYPE_LABEL: Record<string, string> = {
   thread: 'Thread',
   drill: 'Drill',
   cone: 'Cone / countersink',
+  face_groove: 'Face groove',
 };
 
 const val = (c: Cell | undefined) => (c ? (c.value ?? c.ai) : null);
@@ -167,6 +168,9 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
   const nominalSpans: Span[] = []; // the drawing's sizes, for the contour check
   const holeSpans: Span[] = [];
 
+  // face grooves from the table rows (the engineer's values) are drawn in 3D, in place of the
+  // AI's own 3D list entries for them
+  const faceGrooves: SolidFeature[] = [];
   for (const side of sides) {
     const rows = side.op === 'OP10' ? out.op10 : out.op20;
     const toPart = (z: number) => (side.op === 'OP10' ? -z : length !== null ? length + z : -z);
@@ -535,6 +539,65 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
             },
             c.width,
           );
+      } else if (f.type === 'face_groove') {
+        // a ring cut into this clamping's face with an axial blade; not part of the profile
+        const dOut = num(c.outer_diameter);
+        const dIn = num(c.inner_diameter);
+        const depth = num(c.depth) ?? 0;
+        row.nominal =
+          dOut !== null && dIn !== null
+            ? `Ø${dOut} / Ø${dIn} × ${depth} deep, in the ${side.op === 'OP10' ? 'front' : 'back'} face`
+            : '';
+        row.zFrom = 0;
+        row.zTo = r3(-depth);
+        row.length = depth || null;
+        row.span = partSpan(0, -depth);
+        const ch = (
+          label: string,
+          what: string,
+          nominal: number,
+          cell: Cell | undefined,
+          tol: boolean,
+          xWord: boolean,
+        ) =>
+          addChar(
+            {
+              label,
+              what: `${what} (row ${n})`,
+              op: side.op,
+              feature: n,
+              nominal,
+              upper: tol ? tp : null,
+              lower: tol ? tm : null,
+              programmed: xWord ? midTol(nominal, tol ? tp : null, tol ? tm : null) : null,
+              xWord,
+            },
+            cell,
+          );
+        // the row's tolerance is the depth's (the tight one on an O-ring groove)
+        if (depth) ch(f2(depth), 'Face groove depth', depth, c.depth, true, false);
+        if (dOut !== null) ch(`Ø${f2(dOut)}`, 'Face groove outer Ø', dOut, c.outer_diameter, false, true);
+        if (dIn !== null) ch(`Ø${f2(dIn)}`, 'Face groove inner Ø', dIn, c.inner_diameter, false, true);
+        if (dOut !== null && dIn !== null && depth > 0)
+          faceGrooves.push({
+            kind: 'face_groove',
+            z: null,
+            z_from: null,
+            z_to: null,
+            diameter: dOut,
+            diameter_end: dIn,
+            width: null,
+            depth,
+            radius: null,
+            across_flats: null,
+            pcd: null,
+            angle: null,
+            tilt: null,
+            count: 1,
+            through: true,
+            end: side.op === 'OP10' ? 'front' : 'back',
+            evidence: `feature table row ${n}`,
+          });
       } else if (f.type === 'thread') {
         const size = String(val(c.size) ?? '');
         const pitch = num(c.pitch);
@@ -579,6 +642,7 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
     out.outer = c.outer.map((p) => [p.z, p.d / 2]);
     if (c.inner.length >= 2) out.inner = c.inner.map((p) => [p.z, p.d / 2]);
   }
+  if (faceGrooves.length) out.solid = [...out.solid.filter((f) => f.kind !== 'face_groove'), ...faceGrooves];
   return out;
 }
 

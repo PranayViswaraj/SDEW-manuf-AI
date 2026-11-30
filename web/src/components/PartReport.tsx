@@ -428,8 +428,11 @@ export default function PartReport({
   const has3d = model.outer.length >= 2;
   // the off-lathe features: as geometry when the AI gave it (also drawn in 3D), else as text
   const skipped = new Set(cutters(model.solid, model.outer, model.length ?? 0).skipped);
+  // face grooves are cut on the lathe (G74, in the clamping of their face): not listed here
   const offLathe = model.solid.length
-    ? model.solid.map((f, k) => ({ text: describeSolid(f), evidence: f.evidence, notDrawn: skipped.has(k) }))
+    ? model.solid
+        .map((f, k) => ({ f, text: describeSolid(f), evidence: f.evidence, notDrawn: skipped.has(k) }))
+        .filter((x) => x.f.kind !== 'face_groove')
     : nonTurned.map((x) => ({ text: x, evidence: '', notDrawn: false }));
   const sel = model.chars.find((c) => c.no === selected) ?? null;
   const pickedPoint = pointPick !== null ? model.contour?.outer[pointPick] : undefined;

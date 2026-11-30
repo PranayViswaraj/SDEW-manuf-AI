@@ -26,6 +26,7 @@ REQUIRED_TOOLS: dict[str, list[set[str]]] = {
     "drill": [{"drill"}],
     "groove": [{"groove"}],
     "thread": [{"thread"}],
+    "face_groove": [{"face_groove"}],
 }
 TOOL_NAMES = {
     "od_rough": "OD roughing",
@@ -34,6 +35,7 @@ TOOL_NAMES = {
     "drill": "drill",
     "groove": "grooving",
     "thread": "threading",
+    "face_groove": "face grooving",
 }
 
 

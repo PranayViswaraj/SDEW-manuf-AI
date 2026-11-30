@@ -164,6 +164,27 @@ OPS: tuple[OpSpec, ...] = (
         ),
     ),
     OpSpec(
+        "face_groove",
+        "Face groove (G74, axial blade)",
+        ("face_groove",),
+        (),
+        (
+            RPM,
+            Param("feed", "Plunge feed", "mm/rev"),
+            Param("width", "Insert width (radial)", "mm"),
+            Param("peck", "Peck depth", "mm"),
+            Param("retract", "Peck retract", "mm"),
+            Param(
+                "ref_edge",
+                "Tool X offset set on",
+                "",
+                "choice",
+                ("outer", "inner"),
+                hint="Outer = the blade edge nearer the outside diameter, inner = nearer the axis.",
+            ),
+        ),
+    ),
+    OpSpec(
         "back",
         "Second clamping (part turned around)",
         (),
@@ -266,6 +287,17 @@ class Thread:
 
 
 @dataclass
+class FaceGroove:
+    """A ring groove cut into an end face along Z (O-ring groove), straight walls."""
+
+    outer: float  # outer diameter
+    inner: float  # inner diameter
+    depth: float  # axial depth into the face
+    end: str  # "front" (first clamping) or "back" (second clamping)
+    note: str = ""
+
+
+@dataclass
 class BackSide:
     """The second clamping: Z0 = finished back face, Z negative towards the chuck."""
 
@@ -291,6 +323,7 @@ class Geometry:
     max_turn_z: float | None = None
     max_turn_source: str = ""
     back: BackSide | None = None
+    face_grooves: list[FaceGroove] = field(default_factory=list)
 
     def needed_ops(self, part_off: bool | None) -> list[str]:
         ops = ["general"]
@@ -306,6 +339,8 @@ class Geometry:
             ops.append("groove")
         if self.threads:
             ops.append("thread")
+        if self.face_grooves:
+            ops.append("face_groove")
         if b:
             ops.append("back")
         if part_off is not False:
@@ -392,8 +427,10 @@ def _parse_side(
     *,
     back: bool,
     notes: list[str] | None = None,
+    face_grooves: list["FaceGroove"] | None = None,
 ) -> Side:
-    """One clamping's features, measured from its own finished face (Z0)."""
+    """One clamping's features, measured from its own finished face (Z0). A face groove row is
+    cut into this clamping's face; it is not part of the profile (a corner waits past it)."""
     face_word = "back" if back else "front"
     od: list[Step] = []
     bores: list[Step] = []
@@ -431,6 +468,24 @@ def _parse_side(
                 if blend < 0:
                     p.append(f"{name}: cone blend radius cannot be below 0.")
                 pending = Corner(cone=(mouth, ang, blend))
+            continue
+        if t == "face_groove":
+            # cut to the middle of the depth tolerance (the proven program for 3227C07701 finishes
+            # its 2.79 +0.13 groove at Z-2.85)
+            depth = _mid(c, _num(c.get("depth"), f"{name} face groove depth", p))
+            outer = _num(c.get("outer_diameter"), f"{name} face groove outer Ø", p)
+            inner = _num(c.get("inner_diameter"), f"{name} face groove inner Ø", p)
+            if not any(math.isnan(v) for v in (outer, inner, depth)):
+                if not 0 < inner < outer or depth <= 0:
+                    p.append(f"{name}: face groove inner Ø must be below the outer, depth above 0.")
+                elif face_grooves is not None:
+                    face_grooves.append(FaceGroove(outer, inner, depth, face_word))
+                    if notes is not None:
+                        notes.append(
+                            f"{name}: face groove cut with straight walls to Z{fmt(-depth)} "
+                            "(middle of the depth tolerance). Wall angles and corner radii on the "
+                            "drawing are not cut: check them, or finish them by hand."
+                        )
             continue
         corner, pending = (pending or Corner()), None
         if t == "taper":
@@ -557,16 +612,17 @@ def read_geometry(
     if len(flips) > 1:
         p.append("'Turn part around' can only be used once (two clampings).")
     cut = flips[0] if flips else len(feats)
-    front = _parse_side(feats[:cut], 1, p, back=False, notes=notes)
+    face_grooves: list[FaceGroove] = []  # rows "face_groove": in the face of their clamping
+    front = _parse_side(feats[:cut], 1, p, back=False, notes=notes, face_grooves=face_grooves)
     od, bores, drill, grooves, threads_raw = front
     back: BackSide | None = None
     if flips:
         b_od, b_bores, b_drill, b_grooves, b_threads = _parse_side(
-            feats[cut + 1 :], cut + 2, p, back=True, notes=notes
+            feats[cut + 1 :], cut + 2, p, back=True, notes=notes, face_grooves=face_grooves
         )
         if b_grooves or b_threads:
             p.append("Grooves and threads are only made in the first clamping.")
-        if not (b_od or b_bores or b_drill):
+        if not (b_od or b_bores or b_drill or any(f.end == "back" for f in face_grooves)):
             notes.append("Second clamping: the back face is faced to length only.")
         back = BackSide(b_od, b_bores, b_drill)
 
@@ -656,8 +712,10 @@ def read_geometry(
         if t.pitch <= 0 or t.length <= 0:
             p.append(f"Thread {t.size}: pitch and length must be above 0.")
     geo = Geometry(material, bar, length, od, bores, drill, grooves, threads, notes, start_x)
+    geo.face_grooves = face_grooves
     if back is not None:
         _check_back(back, geo, limit_x, p)
+    _check_face_grooves(geo, back, limit_x, p)
     if p:
         return None, p
     geo.back = back
@@ -666,6 +724,26 @@ def read_geometry(
     geo.max_turn_z = fallback.max_turn_z if fallback else None
     geo.max_turn_source = fallback.max_turn_source if fallback else ""
     return geo, []
+
+
+def _check_face_grooves(geo: Geometry, back: BackSide | None, limit_x: float, p: list[str]) -> None:
+    """A face groove must lie on its face: inside the outside diameter, outside the hole."""
+    hole = geo.through_hole()
+    for fg in geo.face_grooves:
+        if fg.end == "front":
+            rim = geo.od[0].d0 if geo.od else limit_x
+            bore = geo.bores[0].dia if geo.bores else (geo.drill[0] if geo.drill else None)
+        else:
+            rim = geo.od[-1].dia if geo.od and -geo.od[-1].z_back >= geo.length - 1e-9 else limit_x
+            if back and back.od:
+                rim = min(rim, back.od[0].d0)
+            bore = back.bores[0].dia if back and back.bores else hole
+        if fg.outer >= rim - 1e-9:
+            p.append(f"Face groove Ø{fmt(fg.outer)}: not inside the {fg.end} face (Ø{fmt(rim)}).")
+        if bore is not None and fg.inner <= bore + 1e-9:
+            p.append(f"Face groove Ø{fmt(fg.inner)}: runs into the hole (Ø{fmt(bore)}).")
+        if fg.depth >= geo.length:
+            p.append(f"Face groove {fmt(fg.depth)} deep: deeper than the part.")
 
 
 def _check_back(b: BackSide, geo: Geometry, limit_x: float, p: list[str]) -> None:
@@ -940,6 +1018,14 @@ def generate(
                 f"The groove insert ({vals['groove']['width']:g}) is wider than the "
                 f"{gr.width:g} groove."
             )
+    if "face_groove" in vals:
+        fv = vals["face_groove"]
+        for fg in geo.face_grooves:
+            if fv["width"] > (fg.outer - fg.inner) / 2 + 1e-9:
+                problems.append(
+                    f"The face groove blade ({fv['width']:g}) is wider than the "
+                    f"{fmt((fg.outer - fg.inner) / 2)} mm face groove."
+                )
     if "bore" in vals and geo.drill and geo.drill[0] - 2 * c <= 0:
         problems.append("The drill is too small to enter with the boring bar at this clearance.")
     if problems:
@@ -1051,6 +1137,10 @@ def generate(
         w.raw(f"G0X{fmt(xs)}Z{fmt(c)}")
         w.tool_end()
         ops.append(_op("thread", tv, ", ".join(f"{t.size}x{fmt(t.pitch)}" for t in geo.threads)))
+
+    front_fg = [fg for fg in geo.face_grooves if fg.end == "front"]
+    if front_fg:
+        _cut_face_grooves(w, front_fg, vals["face_groove"], c, ops, "")
 
     if part_off:
         pv = vals["part"]
@@ -1178,6 +1268,50 @@ def _second_clamping(
             else f"rough and finish N{p}-N{q}"
         )
         ops.append(_op("bore", bv, f"2nd side: back bore, {how}"))
+
+    back_fg = [fg for fg in geo.face_grooves if fg.end == "back"]
+    if back_fg:
+        _cut_face_grooves(w, back_fg, vals["face_groove"], c, ops, "2nd side: ")
+
+
+def _cut_face_grooves(
+    w: "_Writer",
+    grooves: list["FaceGroove"],
+    fv: dict[str, Any],
+    c: float,
+    ops: list[dict[str, Any]],
+    side: str,
+) -> None:
+    """G74 face grooving: peck along Z to the groove depth, stepping across the groove width.
+    X is the blade edge the offset is set on; the blade covers `width` towards the other wall."""
+    width = float(fv["width"])
+    w.tool_start(fv["tool"], fv["rpm"], f"G0X{fmt(_fg_x(grooves[0], width, fv)[0])}Z{fmt(c)}")
+    for k, fg in enumerate(grooves):
+        x_start, x_end = _fg_x(fg, width, fv)
+        if k:  # the first groove's start is the tool's approach
+            w.raw(f"G0X{fmt(x_start)}Z{fmt(c)}")
+        w.raw(f"G74R{fmt(fv['retract'])}")
+        span = abs(x_start - x_end) / 2  # radial distance the blade moves across
+        if span > 1e-9:
+            n = max(1, math.ceil(span / (0.8 * width) - 1e-9))
+            step = span / n  # radial shift per plunge, at most 80 % of the blade
+            w.raw(
+                f"G74X{fmt(x_end)}Z{fmt(-fg.depth)}P{round(step * 1000)}"
+                f"Q{round(fv['peck'] * 1000)}F{fmt(fv['feed'])}"
+            )
+        else:
+            w.raw(f"G74Z{fmt(-fg.depth)}Q{round(fv['peck'] * 1000)}F{fmt(fv['feed'])}")
+        w.raw(f"G0Z{fmt(c)}")
+    w.tool_end()
+    what = "; ".join(f"Ø{fmt(fg.outer)}/Ø{fmt(fg.inner)} x {fmt(fg.depth)} deep" for fg in grooves)
+    ops.append(_op("face_groove", fv, f"{side}face groove {what}"))
+
+
+def _fg_x(fg: "FaceGroove", width: float, fv: dict[str, Any]) -> tuple[float, float]:
+    """X of the offset edge for the first (outer wall) and last (inner wall) plunge."""
+    if fv["ref_edge"] == "outer":
+        return fg.outer, fg.inner + 2 * width
+    return fg.outer - 2 * width, fg.inner
 
 
 def _starts(steps: list[Step], external: bool) -> list[float]:

@@ -98,6 +98,19 @@ A revolved profile cannot show a saddle-cut tube end or a cross hole (3216C11701
   (`web/src/lib/solidCuts.ts`, CSG subtraction from the revolved body), so the model looks like the
   drawing's isometric view. A feature missing a size is listed as "size missing: not in 3D".
 
+### Face grooves: read, ticked, and cut after turning the part around
+
+A ring groove in an end face (3227C07701: O-ring groove in the flange face, DETAIL-B) is a
+feature-table row **Face groove (in the end face)**: depth (the row's tolerance belongs to it,
+e.g. 2.79 +0.13), outer and inner diameter. Like every row it is ticked by the engineer. Its place
+in the table decides the face: after "Turn part around" it is cut in the back face, so the AI adds
+a flip row when the part has none. The generator cuts it in that clamping with an axial blade
+(tool type `face_groove`, standard turret T0808) using G74: peck along Z to the middle of the depth
+tolerance, stepping from the outer wall to the inner (X = the blade's outer edge, as in the proven
+O0003 for 3227C07701, which finishes at Z-2.85). Straight walls: wall angles and corner radii are
+listed for the engineer. The tool-path drawing and the 3D simulation run the G74 steps; the
+simulation shows the part turned around before the groove is cut.
+
 ## Why the drawing must be read as an image
 
 Sampling the reference drawings in the shared Drive folder (about 255 TAFE drawings) showed the

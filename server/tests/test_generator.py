@@ -1077,3 +1077,94 @@ def test_a_bore_with_no_drill_on_the_drawing_gets_a_standard_drill() -> None:
     geo, problems = read_geometry(data)
     assert problems == [] and geo is not None
     assert any("standard choice" in n for n in geo.notes)
+
+
+def boss_suction_pipe() -> dict[str, Any]:
+    """3227C07701: spigot Ø22.22 x 34, body Ø31 x 27, flange Ø38 x 6, bore Ø19 through; an
+    O-ring groove in the flange face (DETAIL-B: Ø31.88 outer, 3.94 wide -> Ø24.00, 2.79 deep)."""
+    return {
+        "header": {
+            "material_grade": cell("EN3A"),
+            "bar_diameter": cell(40.0),
+            "overall_length": cell(67.0),
+        },
+        "features": [
+            feat("drill", diameter=17.0, depth=70.0, tol_plus=0.0, tol_minus=0.0),
+            feat("od", diameter=22.22, length=34.0, tol_plus=0.1, tol_minus=-0.1),
+            feat("od", diameter=31.0, length=27.0, tol_plus=0.0, tol_minus=-0.2),
+            feat("od", diameter=38.0, length=6.0, tol_plus=0.0, tol_minus=0.0),
+            feat("bore", diameter=19.0, depth=67.0, tol_plus=0.2, tol_minus=-0.2),
+            feat("flip"),
+            feat(
+                "face_groove",
+                depth=2.79,
+                outer_diameter=31.88,
+                inner_diameter=24.0,
+                tol_plus=0.13,  # DETAIL-B: 2.79 +0.13
+                tol_minus=0.0,
+            ),
+        ],
+    }
+
+
+FACE_GROOVE_TOOL = ToolInfo("T0808", "face_groove", "FACE GROOVE 3MM", None)
+
+
+def face_groove_setup() -> dict[str, dict[str, Any]]:
+    s = setup()
+    s["back"] = {"face_stock": 0.5}
+    s["face_groove"] = {
+        "tool_code": "T0808",
+        "rpm": 600,
+        "feed": 0.04,
+        "width": 3.0,
+        "peck": 1.0,
+        "retract": 0.3,
+        "ref_edge": "outer",
+    }
+    return s
+
+
+def test_the_face_groove_is_cut_after_turning_the_part_around() -> None:
+    """The groove is in the flange (back) face: first side turned, part turned around, then the
+    axial blade pecks the ring to depth with G74, stepping from the outer wall to the inner."""
+    res = gen(boss_suction_pipe(), face_groove_setup(), tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
+    assert "T0808" not in first  # nothing of the groove before the part is turned around
+    lines = second.splitlines()
+    i = lines.index("T0808")
+    assert "FACE GROOVE 3MM" in lines[i - 3]  # the N-block comment names the blade
+    # outer wall: X31.88 (offset on the blade's outer edge); last plunge: inner 24 + 2 x 3 = X30.0
+    assert "G0X31.88Z2.0M8" in lines
+    assert "G74R0.3" in lines
+    # to the middle of 2.79 +0.13 (the proven O0003 finishes at Z-2.85); 0.94 mm across: one step
+    assert "G74X30.0Z-2.855P940Q1000F0.04" in lines
+    assert any("straight walls to Z-2.855" in n for n in res.notes)
+    assert any(op["key"] == "face_groove" for op in res.operations)
+    assert next(op for op in res.operations if op["key"] == "face_groove")["summary"].startswith(
+        "2nd side: face groove Ø31.88/Ø24.0"
+    )
+    plot = backplot(res.text)
+    assert not [w for w in plot.warnings if "G74" in w["message"]]
+    bottoms = {
+        round(2 * r, 2)
+        for seg in plot.segments
+        if seg.op == 2 and seg.kind == "feed"
+        for z, r in seg.points
+        if z <= -2.855 + 1e-6
+    }
+    assert bottoms == {31.88, 30.0}  # both plunges drawn to the full depth
+
+
+def test_face_groove_checks() -> None:
+    data = boss_suction_pipe()
+    wide = face_groove_setup()
+    wide["face_groove"]["width"] = 4.5  # wider than the 3.94 groove
+    res = gen(data, wide, tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert any("blade (4.5) is wider" in p for p in res.problems)
+    res = gen(data, face_groove_setup())  # no face grooving tool on the machine
+    assert any("T0808 is not in this machine's tool list" in p for p in res.problems)
+    data["features"][-1]["fields"]["outer_diameter"] = cell(39.0)  # past the Ø38 flange
+    res = gen(data, face_groove_setup(), tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert any("not inside the back face" in p for p in res.problems)
