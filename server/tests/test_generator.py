@@ -796,8 +796,8 @@ def test_cone_geometry_blends_tangentially() -> None:
     [
         ([{"type": "flip"}, {"type": "flip"}], "only be used once"),
         (
-            [{"type": "flip"}, {"type": "groove", "diameter": 30.0, "width": 3.0, "position": 2.0}],
-            "only made in the first clamping",
+            [{"type": "flip"}, {"type": "groove", "diameter": 45.0, "width": 3.0, "position": 2.0}],
+            "Only outside (OD) grooves are made",
         ),
         (
             [
@@ -1168,3 +1168,40 @@ def test_face_groove_checks() -> None:
     data["features"][-1]["fields"]["outer_diameter"] = cell(39.0)  # past the Ø38 flange
     res = gen(data, face_groove_setup(), tools=[*TOOLS, FACE_GROOVE_TOOL])
     assert any("not inside the back face" in p for p in res.problems)
+
+
+def test_grooves_and_threads_after_turning_around_are_cut_in_the_second_clamping() -> None:
+    """Measured from the back face: the groove and thread are cut after the part is turned."""
+    data = sleeve()
+    data["features"] = [
+        *data["features"][:4],  # face, drill, chamfer, OD 30 x 15
+        feat("od", diameter=45.0, length=25.0, tol_plus=0.0, tol_minus=-0.05),
+        feat("flip"),
+        feat("od", diameter=36.0, length=12.0, tol_plus=0.0, tol_minus=-0.05),
+        feat("groove", diameter=40.0, width=3.0, position=15.0, tol_plus=0.0, tol_minus=0.0),
+        feat("thread", size="M36", pitch=1.5, length=10.0, tol_class="6g"),
+    ]
+    s = setup()
+    s["back"] = {"face_stock": 0.5}
+    res = gen(data, s)
+    assert res.text is not None, res.problems
+    first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
+    assert "T0606" not in first and "T0707" not in first
+    # groove 15 from the back face on the Ø45 left by side 1 (offset on the left edge: -15 - 3)
+    assert "G0Z-18.0\nG1X40.0F0.05" in second
+    assert "G76X34.16Z-10.0P920Q300F1.5" in second  # M36x1.5 on the back Ø36 step
+    assert any(o["summary"].startswith("2nd side: 1 groove") for o in res.operations)
+
+
+def test_a_back_groove_deeper_than_its_diameter_is_refused() -> None:
+    data = sleeve()
+    data["features"] = [
+        *data["features"][:6],
+        feat("flip"),
+        feat("groove", diameter=46.0, width=3.0, position=2.0, tol_plus=0.0, tol_minus=0.0),
+    ]
+    s = setup()
+    s["back"] = {"face_stock": 0.5}
+    res = gen(data, s)
+    assert res.text is None
+    assert any("Back: Groove diameter 46" in p for p in res.problems)

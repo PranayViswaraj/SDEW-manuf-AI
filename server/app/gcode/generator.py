@@ -25,7 +25,9 @@ How the table is read (shown on screen as well):
 - Turn part around: every feature after it is machined in the SECOND clamping, measured from the
   finished back face (Z0 = back face). The part-off leaves the back-face stock; the second
   clamping is written after the first one's M30, as in the proven programs (sequence search).
-  It uses the same turret tools and cutting values as the first clamping.
+  It uses the same turret tools and cutting values as the first clamping. Grooves and threads
+  after it are cut in the second clamping (positions from the back face); a groove must be
+  below the OD it is cut in (outside grooves only).
 """
 
 import math
@@ -304,6 +306,8 @@ class BackSide:
     od: list[Step]
     bores: list[Step]
     drill: tuple[float, float] | None
+    grooves: list[Groove] = field(default_factory=list)  # positions from the back face
+    threads: list[Thread] = field(default_factory=list)  # z_start from the back face
 
 
 @dataclass
@@ -335,9 +339,9 @@ class Geometry:
             ops.append("finish")
         if self.bores or (b and b.bores):
             ops.append("bore")
-        if self.grooves:
+        if self.grooves or (b and b.grooves):
             ops.append("groove")
-        if self.threads:
+        if self.threads or (b and b.threads):
             ops.append("thread")
         if self.face_grooves:
             ops.append("face_groove")
@@ -584,6 +588,27 @@ def _parse_side(
     return od, bores, drill, grooves, threads_raw
 
 
+def _threads(raw: list[tuple[int, dict[str, Any]]], od: list[Step], p: list[str]) -> list[Thread]:
+    out: list[Thread] = []
+    for n, c in raw:
+        tsize = str(_val(c.get("size")) or "").upper().replace(" ", "")
+        m = re.fullmatch(r"M(\d+(?:\.\d+)?)(?:X[\d.]+)?", tsize)
+        if not m:
+            p.append(
+                f"Feature {n}: thread size '{tsize}' - only metric threads (M..) are supported."
+            )
+            continue
+        major = float(m.group(1))
+        pitch = _num(c.get("pitch"), f"Feature {n} thread pitch", p)
+        tl = _num(c.get("length"), f"Feature {n} thread length", p)
+        step = next((s for s in od if abs((s.nominal or s.dia) - major) < 0.011), None)
+        if step is None:
+            p.append(f"Feature {n}: no OD step of diameter {major:g} to cut the {tsize} thread on.")
+            continue
+        out.append(Thread(tsize, major, pitch, tl, step.z_front))
+    return out
+
+
 def read_geometry(
     data: dict[str, Any], fallback: Fallback | None = None
 ) -> tuple[Geometry | None, list[str]]:
@@ -620,29 +645,24 @@ def read_geometry(
         b_od, b_bores, b_drill, b_grooves, b_threads = _parse_side(
             feats[cut + 1 :], cut + 2, p, back=True, notes=notes, face_grooves=face_grooves
         )
-        if b_grooves or b_threads:
-            p.append("Grooves and threads are only made in the first clamping.")
-        if not (b_od or b_bores or b_drill or any(f.end == "back" for f in face_grooves)):
+        if not (
+            b_od
+            or b_bores
+            or b_drill
+            or b_grooves
+            or b_threads
+            or any(f.end == "back" for f in face_grooves)
+        ):
             notes.append("Second clamping: the back face is faced to length only.")
-        back = BackSide(b_od, b_bores, b_drill)
+        back = BackSide(b_od, b_bores, b_drill, b_grooves)
+        # a thread at the back end sits on a back OD step, or on the front OD where the first
+        # clamping turned it right to the back end (its end step, seen from the back face)
+        reach = list(b_od)
+        if od and -od[-1].z_back >= length - 1e-9:
+            reach.append(Step(od[-1].dia, 0.0, od[-1].z_front, Corner(), od[-1].nominal))
+        back.threads = _threads(b_threads, reach, p)
 
-    threads: list[Thread] = []
-    for n, c in threads_raw:
-        tsize = str(_val(c.get("size")) or "").upper().replace(" ", "")
-        m = re.fullmatch(r"M(\d+(?:\.\d+)?)(?:X[\d.]+)?", tsize)
-        if not m:
-            p.append(
-                f"Feature {n}: thread size '{tsize}' - only metric threads (M..) are supported."
-            )
-            continue
-        major = float(m.group(1))
-        pitch = _num(c.get("pitch"), f"Feature {n} thread pitch", p)
-        tl = _num(c.get("length"), f"Feature {n} thread length", p)
-        step = next((s for s in od if abs((s.nominal or s.dia) - major) < 0.011), None)
-        if step is None:
-            p.append(f"Feature {n}: no OD step of diameter {major:g} to cut the {tsize} thread on.")
-            continue
-        threads.append(Thread(tsize, major, pitch, tl, step.z_front))
+    threads = _threads(threads_raw, od, p)
 
     if p:
         return None, p
@@ -699,15 +719,7 @@ def read_geometry(
     if drill and (drill[0] <= 0 or drill[1] <= 0):
         p.append("Drill diameter and depth must be above 0.")
     for g in grooves:
-        z_front, z_back = -g.position, -(g.position + g.width)
-        host = next((s for s in od if s.z_front >= z_front and s.z_back <= z_back), None)
-        outside = host.dia if host else limit_x
-        if g.width <= 0:
-            p.append("Groove width must be above 0.")
-        if g.dia >= outside:
-            p.append(f"Groove diameter {g.dia:g} is not below the diameter it is cut in.")
-        if g.position + g.width > length:
-            p.append(f"Groove at {g.position:g} runs past the end of the part.")
+        _check_groove(g, _groove_host(g, od, limit_x), length, p, "")
     for t in threads:
         if t.pitch <= 0 or t.length <= 0:
             p.append(f"Thread {t.size}: pitch and length must be above 0.")
@@ -746,8 +758,36 @@ def _check_face_grooves(geo: Geometry, back: BackSide | None, limit_x: float, p:
             p.append(f"Face groove {fmt(fg.depth)} deep: deeper than the part.")
 
 
+def _groove_host(g: Groove, od: list[Step], outside: float) -> float:
+    """Diameter the groove is cut into: the OD step it lies on, else `outside`."""
+    z_front, z_back = -g.position, -(g.position + g.width)
+    host = next((s for s in od if s.z_front >= z_front and s.z_back <= z_back), None)
+    return host.dia if host else outside
+
+
+def _check_groove(g: Groove, outside: float, length: float, p: list[str], side: str) -> None:
+    if g.width <= 0:
+        p.append(f"{side}Groove width must be above 0.")
+    if g.dia >= outside:
+        p.append(
+            f"{side}Groove diameter {g.dia:g} is not below the diameter it is cut in "
+            f"({outside:g}). Only outside (OD) grooves are made; a groove inside the bore needs "
+            "an internal grooving tool and is not generated yet."
+        )
+    if g.position + g.width > length:
+        p.append(f"{side}Groove at {g.position:g} runs past the end of the part.")
+
+
 def _check_back(b: BackSide, geo: Geometry, limit_x: float, p: list[str]) -> None:
     """The second clamping must fit the part the first clamping leaves."""
+    # what the first clamping left, seen from the back face (Z0 = back face)
+    mirrored = [
+        Step(s.dia, -(geo.length + s.z_back), -(geo.length + s.z_front), Corner(), s.nominal)
+        for s in geo.od
+    ]
+    for g in b.grooves:
+        outside = _groove_host(g, b.od, _groove_host(g, mirrored, limit_x))
+        _check_groove(g, outside, geo.length, p, "Back: ")
     for i, s in enumerate(b.od):
         if s.dia >= limit_x:
             p.append(f"Back OD {s.dia:g} is bigger than the bar.")
@@ -1012,7 +1052,7 @@ def generate(
     for key in ("groove", "part"):
         if key in vals and vals[key]["width"] <= 0:
             problems.append(f"{OP_BY_KEY[key].label}: width must be above 0.")
-    for gr in geo.grooves:
+    for gr in geo.grooves + (geo.back.grooves if geo.back else []):
         if "groove" in vals and vals["groove"]["width"] > gr.width + 1e-9:
             problems.append(
                 f"The groove insert ({vals['groove']['width']:g}) is wider than the "
@@ -1108,35 +1148,9 @@ def generate(
         ops.append(_op("bore", b, f"Rough and finish bore profile N{p}-N{q}"))
 
     if geo.grooves:
-        gv = vals["groove"]
-        w.tool_start(gv["tool"], gv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
-        for gr in geo.grooves:
-            for z in _plunges(-gr.position, gr.width, gv["width"], gv["ref_edge"]):
-                w.raw(f"G0Z{fmt(z)}")
-                w.raw(f"G1X{fmt(gr.dia)}F{fmt(gv['feed'])}")
-                w.raw(f"G0X{fmt(xs)}")
-        w.raw(f"G0Z{fmt(c)}")
-        w.tool_end()
-        ops.append(_op("groove", gv, f"{len(geo.grooves)} groove(s)"))
-
+        _cut_grooves(w, geo.grooves, vals["groove"], xs, c, ops, "")
     if geo.threads:
-        tv = vals["thread"]
-        w.tool_start(tv["tool"], tv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
-        for t in geo.threads:
-            h = round(0.61343 * t.pitch, 3)  # ISO 68-1 external thread depth
-            minor = t.major - 2 * h
-            w.raw(f"G0X{fmt(t.major + 2 * c)}Z{fmt(t.z_start + c)}")
-            w.raw(
-                f"G76P{int(tv['finish_passes']):02d}0060Q{round(tv['min_depth'] * 1000)}"
-                f"R{fmt(tv['finish_allowance'])}"
-            )
-            w.raw(
-                f"G76X{fmt(minor)}Z{fmt(t.z_start - t.length)}P{round(h * 1000)}"
-                f"Q{round(tv['first_depth'] * 1000)}F{fmt(t.pitch)}"
-            )
-        w.raw(f"G0X{fmt(xs)}Z{fmt(c)}")
-        w.tool_end()
-        ops.append(_op("thread", tv, ", ".join(f"{t.size}x{fmt(t.pitch)}" for t in geo.threads)))
+        _cut_threads(w, geo.threads, vals["thread"], xs, c, ops, "")
 
     front_fg = [fg for fg in geo.face_grooves if fg.end == "front"]
     if front_fg:
@@ -1269,9 +1283,61 @@ def _second_clamping(
         )
         ops.append(_op("bore", bv, f"2nd side: back bore, {how}"))
 
+    if b.grooves:
+        _cut_grooves(w, b.grooves, vals["groove"], xo, c, ops, "2nd side: ")
+    if b.threads:
+        _cut_threads(w, b.threads, vals["thread"], xo, c, ops, "2nd side: ")
+
     back_fg = [fg for fg in geo.face_grooves if fg.end == "back"]
     if back_fg:
         _cut_face_grooves(w, back_fg, vals["face_groove"], c, ops, "2nd side: ")
+
+
+def _cut_grooves(
+    w: "_Writer",
+    grooves: list[Groove],
+    gv: dict[str, Any],
+    xs: float,
+    c: float,
+    ops: list[dict[str, Any]],
+    side: str,
+) -> None:
+    w.tool_start(gv["tool"], gv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
+    for gr in grooves:
+        for z in _plunges(-gr.position, gr.width, gv["width"], gv["ref_edge"]):
+            w.raw(f"G0Z{fmt(z)}")
+            w.raw(f"G1X{fmt(gr.dia)}F{fmt(gv['feed'])}")
+            w.raw(f"G0X{fmt(xs)}")
+    w.raw(f"G0Z{fmt(c)}")
+    w.tool_end()
+    ops.append(_op("groove", gv, f"{side}{len(grooves)} groove(s)"))
+
+
+def _cut_threads(
+    w: "_Writer",
+    threads: list[Thread],
+    tv: dict[str, Any],
+    xs: float,
+    c: float,
+    ops: list[dict[str, Any]],
+    side: str,
+) -> None:
+    w.tool_start(tv["tool"], tv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
+    for t in threads:
+        h = round(0.61343 * t.pitch, 3)  # ISO 68-1 external thread depth
+        minor = t.major - 2 * h
+        w.raw(f"G0X{fmt(t.major + 2 * c)}Z{fmt(t.z_start + c)}")
+        w.raw(
+            f"G76P{int(tv['finish_passes']):02d}0060Q{round(tv['min_depth'] * 1000)}"
+            f"R{fmt(tv['finish_allowance'])}"
+        )
+        w.raw(
+            f"G76X{fmt(minor)}Z{fmt(t.z_start - t.length)}P{round(h * 1000)}"
+            f"Q{round(tv['first_depth'] * 1000)}F{fmt(t.pitch)}"
+        )
+    w.raw(f"G0X{fmt(xs)}Z{fmt(c)}")
+    w.tool_end()
+    ops.append(_op("thread", tv, side + ", ".join(f"{t.size}x{fmt(t.pitch)}" for t in threads)))
 
 
 def _cut_face_grooves(
