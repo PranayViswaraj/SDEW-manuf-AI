@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SIM_CONFIG } from './config';
-import type { Grid } from './grid';
+import { farEndZ, toPart, type Grid } from './grid';
 import { F, MOVE_TYPE, STRIDE, type Job, type JobSetup } from './job';
 import { PartMeshBuilder } from './mesh';
 import { Effects } from './effects';
@@ -451,7 +451,7 @@ export class CncScene {
       this.partPlace.position.x = S.faceStockFront;
     } else {
       this.partPlace.scale.x = 1;
-      this.partPlace.position.x = -(S.length - S.faceStockBack);
+      this.partPlace.position.x = -(S.length - S.bar - S.faceStockBack);
     }
   }
 
@@ -459,13 +459,14 @@ export class CncScene {
     // jaws reach 28 mm in front of the chuck face: keep them 2 mm behind the deepest cut
     const face = s.chuckZ - 30;
     this.spindle.position.x = face;
-    const gripZ = s.chuckZ - 14;
-    const p = s.orient === 0 ? S.faceStockFront - gripZ : S.length - S.faceStockBack + gripZ;
+    // the jaws close on material: on the bar, or on the part's far end when it is short
+    const gripZ = Math.max(s.chuckZ - 14, farEndZ(s) + 2);
+    const p = toPart(s, gripZ);
     this.chuck.grip(Math.max(4, grid.outerAt(p)));
   }
 
   flip(e: number) {
-    const mid = S.faceStockFront - S.length / 2;
+    const mid = S.faceStockFront - (S.length - S.bar) / 2;
     this.pivot.position.x = mid;
     this.partSpin.position.x = -mid;
     this.pivot.rotation.y = Math.PI * (1 - e);

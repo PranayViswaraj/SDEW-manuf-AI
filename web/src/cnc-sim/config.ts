@@ -5,7 +5,9 @@ import type { SimMachine } from '../sim/lathe/types';
 
 export const SIM_CONFIG = {
   /** Bar stock. 64 long = finished 62 + 1 mm face stock on each end (O0003 faces Z1 -> Z0). */
-  stock: { diameter: 42, length: 64, faceStockFront: 1, faceStockBack: 1 },
+  // `bar`: bar behind the blank, held in the chuck, when the first clamping parts the part
+  // off the bar (set per program; dropped with the part-off). `length` includes it.
+  stock: { diameter: 42, length: 64, faceStockFront: 1, faceStockBack: 1, bar: 0 },
   /** Material grid cell (mm) in radius and Z. */
   gridRes: 0.05,
   /** Revolve segments of the part mesh. */

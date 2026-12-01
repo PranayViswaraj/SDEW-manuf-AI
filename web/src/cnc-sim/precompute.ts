@@ -10,6 +10,8 @@ import { toolFor } from './tools';
 
 export interface Precomputed {
   job: Job;
+  /** The stock this run cut (bar included): the main thread draws with the same. */
+  stock: typeof SIM_CONFIG.stock;
   /** Material before move `move` (one per operation start), sorted. */
   snaps: { move: number; state: GridState }[];
   final: GridState;
@@ -31,13 +33,40 @@ export function applyStock(stock: JobOptions['stock']) {
     stock?.length && stock.length > 0
       ? stock.length + s.faceStockFront + s.faceStockBack
       : DEFAULT_STOCK.length;
+  s.bar = 0;
+}
+
+/** Bar held in the chuck behind the part, past every cut of the first clamping. */
+const GRIP = 40;
+
+/**
+ * When the first clamping cuts past the end of the blank (part-off, drilling through), the part
+ * is made on the end of a bar: the bar runs on into the chuck, so the jaws hold bar behind the
+ * part-off, never the part being cut.
+ */
+function addBar(job: Job) {
+  const s = SIM_CONFIG.stock;
+  const first = job.setups[0];
+  if (!first || first.orient !== 0) return;
+  let minZ = Infinity;
+  for (let i = first.firstMove; i <= first.lastMove; i++) {
+    const o = i * STRIDE;
+    minZ = Math.min(minZ, job.moves[o + F.z0], job.moves[o + F.z1]);
+  }
+  const blankEnd = s.faceStockFront - s.length; // program Z of the blank's far end
+  if (!(minZ < blankEnd + 1e-6)) return;
+  s.bar = Math.ceil(blankEnd - minZ) + GRIP;
+  s.length += s.bar;
 }
 
 export function precompute(text: string, opts: JobOptions): Precomputed {
   const started = Date.now();
   applyStock(opts.stock);
   const job = buildJob(text, opts);
+  addBar(job);
   const grid = new Grid();
+  const s = SIM_CONFIG.stock;
+  const turned = new Set(job.setups.filter((x) => x.orient === 1).map((x) => x.firstMove));
   const snaps: Precomputed['snaps'] = [];
   const starts = new Set(job.ops.map((o) => o.firstMove));
   for (const s of job.setups) starts.add(s.firstMove);
@@ -51,6 +80,8 @@ export function precompute(text: string, opts: JobOptions): Precomputed {
   };
   const m = job.moves;
   for (let i = 0; i < job.count; i++) {
+    // turning the part around: the part-off left the rest of the bar in the chuck
+    if (turned.has(i) && s.bar > 0) grid.dropBar(s.faceStockFront + 1);
     if (starts.has(i)) snaps.push({ move: i, state: grid.state() });
     const o = i * STRIDE;
     const type = m[o + F.type];
@@ -97,7 +128,7 @@ export function precompute(text: string, opts: JobOptions): Precomputed {
   job.checks = checks;
   for (const c of checks) job.warnings.push(`Line ${c.line}: ${c.message}`);
   job.warnings = [...new Set(job.warnings)];
-  return { job, snaps, final: grid.state(), ms: Date.now() - started };
+  return { job, stock: { ...s }, snaps, final: grid.state(), ms: Date.now() - started };
 }
 
 /** Buffers to transfer (not copy) from the worker. */

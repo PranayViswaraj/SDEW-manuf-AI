@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { precompute } from '../src/cnc-sim/precompute';
 import { toolFor } from '../src/cnc-sim/tools';
+import { Grid } from '../src/cnc-sim/grid';
 
 const dir = '../samples/programs/';
 /** Proven programs with their part's bar (diameter, finished length) from known_drawings.json. */
@@ -112,5 +113,33 @@ describe('bore grooves, in each clamping', () => {
     expect(t?.role).toBe('groove');
     expect(t?.tipDirection).toBe(6);
     expect(toolFor(5, 'ID GROOVE 2MM')?.width).toBe(2);
+  });
+});
+
+describe('the part is made on the end of the bar, held in the chuck behind it', () => {
+  // generated for the 832100172 sleeve (22 long): Ø28 drilled through, turned, parted off at
+  // Z-25.5, then the part is turned around and the back counterbore cut
+  const text = readFileSync('tests/fixtures/sleeve_832100172_generated.nc', 'ascii');
+
+  it('grips bar behind the part-off in the first clamping, never the part being cut', () => {
+    const p = precompute(text, { mode: 'full', extras: false, stock: { diameter: 42, length: 22 } });
+    expect(p.job.checks.map((c) => `${c.code} line ${c.line}: ${c.message}`)).toEqual([]);
+    expect(p.stock.bar).toBeGreaterThan(40);
+    const first = p.job.setups[0];
+    // the jaws reach 2 mm in front of chuckZ: behind the drill tip (Z-31.4) and the part-off
+    expect(first.chuckZ - 2).toBeLessThan(-31.4);
+    // ... and there is bar there to hold: it runs on past the jaws
+    expect(-(p.stock.length - p.stock.faceStockFront)).toBeLessThan(first.chuckZ - 30);
+  });
+
+  it('turns only the parted-off part around: the rest of the bar stays behind', () => {
+    const p = precompute(text, { mode: 'full', extras: false, stock: { diameter: 42, length: 22 } });
+    const second = p.job.setups[1];
+    const snap = p.snaps.find((s) => s.move === second.firstMove)!;
+    const g = new Grid();
+    g.restore(snap.state);
+    expect(g.outerAt(10)).toBeGreaterThan(15); // the part (Ø34.6 / Ø39)
+    expect(g.outerAt(30)).toBe(0); // no bar left on it
+    expect(g.outerAt(60)).toBe(0);
   });
 });

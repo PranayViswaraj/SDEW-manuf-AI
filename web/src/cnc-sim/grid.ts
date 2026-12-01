@@ -51,6 +51,20 @@ export class Grid {
     this.version++;
   }
 
+  /** The part-off: everything behind the first fully cut-through column past the front face
+   * (the rest of the bar stays in the chuck). */
+  dropBar(from: number) {
+    for (let j = 0; j < this.np; j++) {
+      if (this.pAt(j) < from) continue;
+      let any = false;
+      for (let k = 0; k < this.nr; k++) if (this.occ[j * this.nr + k]) any = true;
+      if (any) continue;
+      for (let jj = j; jj < this.np; jj++) for (let k = 0; k < this.nr; k++) this.occ[jj * this.nr + k] = 0;
+      this.version++;
+      return;
+    }
+  }
+
   pAt(j: number) {
     return this.pMin + (j + 0.5) * this.res;
   }
@@ -130,7 +144,13 @@ export class Grid {
 /** Program Z -> part position p for a setup. */
 export function toPart(setup: Pick<JobSetup, 'orient'>, z: number): number {
   const s = SIM_CONFIG.stock;
-  return setup.orient === 0 ? s.faceStockFront - z : s.length - s.faceStockBack + z;
+  return setup.orient === 0 ? s.faceStockFront - z : s.length - s.bar - s.faceStockBack + z;
+}
+
+/** Program Z of the far end of the material in a setup (towards the chuck). */
+export function farEndZ(setup: Pick<JobSetup, 'orient'>): number {
+  const s = SIM_CONFIG.stock;
+  return setup.orient === 0 ? s.faceStockFront - s.length : -(s.length - s.bar - s.faceStockBack);
 }
 
 /** Cutting shape of a tool in an operation, (z, r) relative to the programmed point. */
@@ -175,7 +195,8 @@ export function tipThroughMaterial(grid: Grid, job: Job, i: number, depth: numbe
   const z1 = mv[o + F.z1];
   const s = SIM_CONFIG.stock;
   const lo = s.faceStockFront + depth;
-  const hi = s.length - s.faceStockBack - depth;
+  // the bar behind the part (first clamping) is real metal: checked to its end
+  const hi = s.bar > 0 && setup.orient === 0 ? Infinity : s.length - s.bar - s.faceStockBack - depth;
   const len = Math.hypot(x1 - x0, z1 - z0);
   const n = Math.max(1, Math.ceil(len / grid.res));
   // the tip starts on the surface it has just cut: only what it travels into counts

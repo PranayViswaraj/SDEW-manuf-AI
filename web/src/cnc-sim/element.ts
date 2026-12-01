@@ -426,8 +426,10 @@ export class CncSimulator extends HTMLElement {
     try {
       // the main thread draws with the same bar the worker cuts
       applyStock(this.stock);
-      this.grid = new Grid();
       data = await this.runner.run(this.text, { mode: this.mode, extras, stock: this.stock });
+      // the worker may add the bar behind the part: draw with exactly the stock it cut
+      Object.assign(SIM_CONFIG.stock, data.stock);
+      this.grid = new Grid();
     } catch (e) {
       this.$('.loading').textContent = `Could not simulate this program: ${(e as Error).message}`;
       return;
