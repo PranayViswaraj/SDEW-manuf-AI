@@ -5,7 +5,9 @@
  *   el.setStock({ diameter, length })  // the part's bar (also bar-diameter / part-length attributes)
  *   events: progress, line, operation, finished, warning, checks
  */
+import type { SolidFeature } from '../api/types';
 import { SIM_CONFIG } from './config';
+import { afterLathe, afterLatheText, finishedGeometry } from './finished';
 import { Grid, cutMove } from './grid';
 import { F, STRIDE, moveAt, type JobMode, type JobOptions, type SimCheck } from './job';
 import { applyStock, type Precomputed } from './precompute';
@@ -65,6 +67,7 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .ibtn:hover{background:rgba(30,58,95,.85)}
 .note{position:absolute;left:50%;top:12px;transform:translateX(-50%);color:#fde68a;font-size:12px;padding:6px 10px;display:flex;gap:8px;align-items:center;max-width:56%}
 .note select{font-size:12px}
+.post{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);color:#bbf7d0;font-size:12px;padding:6px 10px;max-width:70%;text-align:center}
 .alarms{position:absolute;left:12px;bottom:12px;max-width:min(46%,420px);max-height:42%;overflow:auto;padding:8px 10px;font-size:12px;color:#fecaca;border-color:rgba(239,68,68,.45)}
 .alarms.ok{color:#bbf7d0;border-color:rgba(34,197,94,.4);padding:6px 10px}
 .alarms h4{margin:0 0 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;display:flex;gap:6px;align-items:center}
@@ -141,6 +144,7 @@ const HTML = `
    </div>
    <div class="fps glass"></div>
    <div class="note glass" hidden></div>
+   <div class="post glass" hidden></div>
    <div class="alarms glass" hidden></div>
    <div class="vtools"><div class="scale glass"><span></span><i></i></div><button class="ibtn fs" title="Full screen (Enter)">${ICON.full}<span>Full screen</span></button></div>
   </div>
@@ -198,6 +202,9 @@ export class CncSimulator extends HTMLElement {
   private scene: CncScene | null = null;
   private runner: Runner | null = null;
   private data: Precomputed | null = null;
+  /** Drawing features made after the lathe (off-axis holes...) and the whole solid list. */
+  private solid: SolidFeature[] = [];
+  private finishedShown = false;
   private text = '';
   private grid: Grid | null = null;
   private t = 0;
@@ -332,6 +339,34 @@ export class CncSimulator extends HTMLElement {
     await this.compute();
   }
 
+  /** The drawing's non-turned features: at the end of the program the finished part is shown
+   * with those the lathe does not make (drilled after the lathe, e.g. holes on a PCD). */
+  setSolid(solid: SolidFeature[] | undefined) {
+    this.solid = solid ?? [];
+    this.finishedShown = false;
+    this.scene?.showFinished(null);
+    this.dirty = true;
+  }
+
+  /** At the end of the program: the part with the after-lathe features, and what they are. */
+  private updateFinished() {
+    const job = this.data?.job;
+    const post = afterLathe(this.solid);
+    const want = !!job && !!this.grid && post.length > 0 && this.t >= job.duration - 1e-6;
+    const label = this.$('.post');
+    if (want === this.finishedShown) return;
+    this.finishedShown = want;
+    if (want && this.grid) {
+      this.scene?.showFinished(finishedGeometry(this.grid, this.solid));
+      label.hidden = false;
+      label.textContent = `After the lathe (drill jig / VMC, not in this lathe program): ${afterLatheText(post)}`;
+    } else {
+      this.scene?.showFinished(null);
+      label.hidden = true;
+    }
+    this.dirty = true;
+  }
+
   /** The part's bar: diameter and finished length (mm). Face stock is added at both ends. */
   setStock(stock: JobOptions['stock']) {
     const same =
@@ -441,6 +476,9 @@ export class CncSimulator extends HTMLElement {
       return;
     }
     this.data = data;
+    this.finishedShown = false;
+    this.scene.showFinished(null);
+    this.$('.post').hidden = true;
     this.$('.loading').style.display = 'none';
     this.scene.setJob(data.job);
     this.curLine = this.curOp = -1;
@@ -865,6 +903,7 @@ export class CncSimulator extends HTMLElement {
       const rate = dt > 0 ? this.removedNow / dt : 0;
       if (scene.effects(dt, cutting, this.playing, rate, m[o + F.coolant] === 1)) busy = true;
       if (!this.playing) this.removedNow = 0;
+      this.updateFinished();
       const cutaway = this.$<HTMLInputElement>('.cutaway').checked;
       scene.spin(this.spinAngle, !cutaway);
       // part mesh at most meshHz, or while the yellow fade runs

@@ -2282,6 +2282,7 @@ export default function DrawingToProgram() {
                       speed={10}
                       height={720}
                       stock={{ diameter: simBar, length: simLen }}
+                      solid={partModel.solid}
                       onChecks={onSimChecks}
                     />
                     {simResult && (

@@ -481,6 +481,33 @@ export class CncScene {
     return this.builder.build(grid, now, this.cutaway, this.look === 'enhanced');
   }
 
+  private finished: THREE.Mesh | null = null;
+  /** The finished part (after the lathe: holes etc. made on another machine), or null for the
+   * part as the lathe cuts it. The geometry is in the grid's frame and owned by the scene. */
+  showFinished(geo: THREE.BufferGeometry | null) {
+    if (this.finished) {
+      this.partPlace.remove(this.finished);
+      this.finished.geometry.dispose();
+      (this.finished.material as THREE.Material).dispose();
+      this.finished = null;
+    }
+    this.partMesh.visible = !geo;
+    if (!geo) return;
+    this.finished = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({
+        color: '#b9c2cc',
+        metalness: 0.9,
+        roughness: 0.3,
+        side: THREE.DoubleSide,
+        envMapIntensity: 1.15,
+      }),
+    );
+    this.finished.castShadow = true;
+    this.finished.receiveShadow = true;
+    this.partPlace.add(this.finished);
+  }
+
   /** Tool at programmed point (z, x diameter). `retract` lifts it during a tool change. */
   placeTool(tool: number, opName: string, z: number, x: number, retract: number) {
     if (tool > 0) {
@@ -631,6 +658,7 @@ export class CncScene {
   }
 
   dispose() {
+    this.showFinished(null);
     this.controls.dispose();
     for (const d of this.disposables) d.dispose();
     for (const l of [this.ghost, this.feeds, this.rapids, this.current]) {

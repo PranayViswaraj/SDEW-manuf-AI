@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { defineCncSimulator, type CncSimulator } from './element';
+import type { SolidFeature } from '../api/types';
 import type { SimCheck } from './job';
 
 defineCncSimulator();
@@ -25,6 +26,7 @@ export default function CncSimulatorView({
   autoplay = false,
   height = 680,
   stock,
+  solid,
   onEvent,
   onChecks,
 }: {
@@ -37,6 +39,8 @@ export default function CncSimulatorView({
   height?: number;
   /** The part's bar (diameter) and finished length, mm: the simulation cuts this bar. */
   stock?: { diameter?: number | null; length?: number | null };
+  /** The drawing's non-turned features: the finished part is shown with them at the end. */
+  solid?: SolidFeature[];
   onEvent?: (type: string, detail: unknown) => void;
   /** Safety checks once the program is simulated. */
   onChecks?: (checks: SimCheck[], errors: number) => void;
@@ -69,6 +73,9 @@ export default function CncSimulatorView({
   useEffect(() => {
     ref.current?.setStock?.({ diameter: dia, length: len });
   }, [dia, len]);
+  useEffect(() => {
+    ref.current?.setSolid?.(solid);
+  }, [solid]);
   useEffect(() => {
     if (programText) void ref.current?.loadProgram(programText);
   }, [programText]);
