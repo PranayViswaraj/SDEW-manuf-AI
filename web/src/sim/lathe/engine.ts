@@ -439,8 +439,8 @@ export function compareDrawing(
 ): NonNullable<SimResult['compare']> {
   const state = new Uint8Array(mat.n);
   const innerState = new Uint8Array(mat.n);
-  const near = (z: number, a: number, b: number, skipFront: number) =>
-    z > a - skipFront - SHOULDER_SKIP || z < b + SHOULDER_SKIP;
+  const near = (z: number, a: number, b: number, skipFront: number, skipBack = 0) =>
+    z > a - skipFront - SHOULDER_SKIP || z < b + skipBack + SHOULDER_SKIP;
   const runs: { kind: 'deep' | 'excess'; where: string; z0: number; z1: number; dev: number; dia: number }[] =
     [];
   const lastOf: Record<string, (typeof runs)[number] | undefined> = {};
@@ -478,7 +478,7 @@ export function compareDrawing(
     if (!mat.has(i)) {
       // Nothing left where the drawing has material.
       const step = dwg.od.find((s) => z <= s.z_front && z >= s.z_back);
-      if (step && !near(z, s0(step), step.z_back, step.corner ?? 0)) {
+      if (step && !near(z, s0(step), step.z_back, step.corner ?? 0, step.root ?? 0)) {
         state[i] = 2;
         note('deep', 'OD', z, stepDiaAt(step, z) / 2, stepDiaAt(step, z));
       }
@@ -490,7 +490,7 @@ export function compareDrawing(
     const step = dwg.od.find((s) => z <= s.z_front && z >= s.z_back);
     const groove = grooves.find((g) => z <= g.z_front && z >= g.z_back);
     const thread = threads.find((th) => z <= th.z_front && z >= th.z_back);
-    if (step && !near(z, s0(step), step.z_back, step.corner ?? 0)) {
+    if (step && !near(z, s0(step), step.z_back, step.corner ?? 0, step.root ?? 0)) {
       let want = stepDiaAt(step, z) / 2;
       let where =
         step.dia_front !== undefined && step.dia_front !== step.dia
@@ -524,7 +524,7 @@ export function compareDrawing(
     if (bore) {
       wantIn = bore.dia / 2;
       whereIn = `bore Ø${bore.dia}`;
-      skip = near(z, s0(bore), bore.z_back, bore.corner ?? 0);
+      skip = near(z, s0(bore), bore.z_back, bore.corner ?? 0, bore.root ?? 0);
     } else if (dwg.drill && z >= -dwg.drill.depth) {
       wantIn = dwg.drill.dia / 2;
       whereIn = `drilled hole Ø${dwg.drill.dia}`;

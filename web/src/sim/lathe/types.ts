@@ -87,6 +87,8 @@ export interface DrawingStep {
   z_back: number;
   /** Axial length of the corner at the front of the step: skipped by the compare. */
   corner?: number;
+  /** Axial length of the inside fillet at the back of the step (root of the next shoulder). */
+  root?: number;
   /** A taper's diameter at z_front (dia is then its diameter at z_back). */
   dia_front?: number;
 }

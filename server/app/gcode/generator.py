@@ -279,6 +279,7 @@ class Step:
     corner: Corner = field(default_factory=Corner)
     nominal: float | None = None  # the drawing's nominal size
     front: float | None = None  # a taper's diameter at z_front (None: a plain cylinder)
+    fillet: float | None = None  # inside radius at the back end: the root of the next shoulder
 
     @property
     def d0(self) -> float:
@@ -299,7 +300,7 @@ class Groove:
     width: float
     position: float
     internal: bool = False  # in the bore wall (internal grooving bar), else in the OD
-    entry: float = 0.0  # internal: smallest hole diameter the bar passes on its way in
+    entry: float = 0.0  # inside: smallest hole the bar passes on its way in; outside: host OD
 
 
 @dataclass
@@ -309,6 +310,9 @@ class Thread:
     pitch: float
     length: float
     z_start: float
+    turned: float | None = None  # OD set to the class's major middle (no drawing tolerance)
+    cls: str = "6g"  # ISO 965 tolerance class
+    cls_given: bool = True  # False: not on the drawing (or not an external class), 6g assumed
 
 
 @dataclass
@@ -471,9 +475,27 @@ def _parse_side(
     pending_n = 0
     z_od = 0.0
     bore_depth = 0.0
+    last: Step | None = None  # the step a fillet row (right after it) belongs to
     for n, f in enumerate(feats, start=first_n):
         t, c = f["type"], f["fields"]
         name = f"Feature {n}"
+        if t == "fillet":
+            r = _num(c.get("radius"), f"{name} fillet radius", p)
+            if last is None or pending is not None:
+                p.append(
+                    f"{name}: a fillet must come right after the OD or bore step whose end it "
+                    "rounds (the root of the next shoulder)."
+                )
+            elif last.front is not None:
+                p.append(f"{name}: a fillet at the end of a taper is not supported.")
+            elif not math.isnan(r):
+                if r <= 0:
+                    p.append(f"{name}: fillet radius must be above 0.")
+                else:
+                    last.fillet = r
+            last = None
+            continue
+        last = None
         if t in ("chamfer", "radius", "cone"):
             if pending is not None:
                 p.append(f"{name}: two corner features in a row (feature {pending_n} too).")
@@ -544,6 +566,7 @@ def _parse_side(
                         "diameters; check which governs with the designer."
                     )
             od.append(Step(d1, -z_od, -(z_od + ln), corner, n1, front=d0))
+            last = od[-1]
             z_od += ln
         elif t == "od":
             nom = _num(c.get("diameter"), f"{name} OD diameter", p)
@@ -569,6 +592,7 @@ def _parse_side(
                     + ("." if back else "; add 'Turn part around' for the other end.")
                 )
             od.append(Step(d, -z_od, -(z_od + ln), corner, nom))
+            last = od[-1]
             z_od += ln
         elif t == "bore":
             d = _mid(c, _num(c.get("diameter"), f"{name} bore diameter", p))
@@ -578,6 +602,7 @@ def _parse_side(
             if depth <= bore_depth:
                 p.append(f"{name}: bore depth must be deeper than the bore before it.")
             bores.append(Step(d, -bore_depth, -depth, corner))
+            last = bores[-1]
             bore_depth = depth
         elif t == "drill":
             if drill is not None:
@@ -633,8 +658,45 @@ def _threads(raw: list[tuple[int, dict[str, Any]]], od: list[Step], p: list[str]
         if step is None:
             p.append(f"Feature {n}: no OD step of diameter {major:g} to cut the {tsize} thread on.")
             continue
-        out.append(Thread(tsize, major, pitch, tl, step.z_front))
+        raw_cls = str(_val(c.get("tol_class")) or "").replace(" ", "")
+        cm = re.fullmatch(r"([4-8])([efgh])", raw_cls)
+        cls = cm.group(0) if cm else "6g"  # ISO 965 medium fit when not (or wrongly) given
+        turned = None
+        if step.front is None and abs(step.dia - major) < 1e-9 and pitch > 0:
+            # no tolerance on the drawing: turn the thread OD to the middle of its major band
+            es, td, _ = iso_external(major, pitch, cls)
+            step.dia = turned = round(major + es - td / 2, 3)
+        out.append(Thread(tsize, major, pitch, tl, step.z_front, turned, cls, bool(cm)))
     return out
+
+
+_ISO_RANGES = (  # ISO 965-1 nominal diameter ranges (mm) for the tolerance formulae
+    (0.99, 1.4),
+    (1.4, 2.8),
+    (2.8, 5.6),
+    (5.6, 11.2),
+    (11.2, 22.4),
+    (22.4, 45.0),
+    (45.0, 90.0),
+    (90.0, 180.0),
+    (180.0, 355.0),
+)
+
+
+_ES_BASE = {"e": 50.0, "f": 30.0, "g": 15.0}  # es = -(base + 11 P) um; h: es = 0
+_TD2_GRADE = {4: 0.63, 5: 0.8, 6: 1.0, 7: 1.25, 8: 1.6}  # x Td2(6)
+_TD_GRADE = {4: 0.63, 5: 0.63, 6: 1.0, 7: 1.0, 8: 1.6}  # x Td(6) (major: grades 4, 6, 8)
+
+
+def iso_external(d: float, pitch: float, cls: str = "6g") -> tuple[float, float, float]:
+    """ISO 965-1 external metric thread of class e.g. '6g', mm: (fundamental deviation es, major
+    diameter tolerance Td, pitch diameter tolerance Td2)."""
+    grade, letter = int(cls[0]), cls[1]
+    es = -(_ES_BASE[letter] + 11 * pitch) / 1000 if letter in _ES_BASE else 0.0
+    td = (180 * pitch ** (2 / 3) - 3.15 / math.sqrt(pitch)) / 1000 * _TD_GRADE[grade]
+    lo, hi = next(((a, b) for a, b in _ISO_RANGES if a < d <= b), (d, d))
+    td2 = 90 * pitch**0.4 * math.sqrt(lo * hi) ** 0.1 / 1000 * _TD2_GRADE[grade]
+    return es, td, td2
 
 
 def read_geometry(
@@ -762,6 +824,8 @@ def read_geometry(
         p.append(
             f"The OD lengths add up to {-od[-1].z_back:g}, more than the overall length {length:g}."
         )
+    _check_fillets(od, "OD", limit_x, p, external=True)
+    _check_fillets(bores, "Bore", drill[0] if drill else 0.0, p, external=False)
     if bores:
         if drill is None:
             p.append("A bore needs a drill feature first (the hole to bore from).")
@@ -830,6 +894,7 @@ def _groove_host(g: Groove, od: list[Step], outside: float) -> float:
 
 
 def _check_groove(g: Groove, outside: float, length: float, p: list[str], side: str) -> None:
+    g.entry = outside  # outside groove: the OD it is cut in (the finishing pass comes up to it)
     if g.width <= 0:
         p.append(f"{side}Groove width must be above 0.")
     if g.dia >= outside:
@@ -916,6 +981,9 @@ def _check_back(b: BackSide, geo: Geometry, limit_x: float, p: list[str]) -> Non
         _check_corner(s, b.od[i - 1].dia if i else 0.0, "back OD", p, external=True)
     if b.od and -b.od[-1].z_back > geo.length + 1e-9:
         p.append("The back OD lengths add up to more than the overall length.")
+    _check_fillets(b.od, "back OD", limit_x, p, external=True)
+    hole_b = b.drill[0] if b.drill else (geo.through_hole() or 0.0)
+    _check_fillets(b.bores, "back bore", hole_b, p, external=False)
     if b.drill:
         if b.drill[0] <= 0 or b.drill[1] <= 0:
             p.append("Back drill diameter and depth must be above 0.")
@@ -937,6 +1005,38 @@ def _check_back(b: BackSide, geo: Geometry, limit_x: float, p: list[str]) -> Non
         for i, s in enumerate(b.bores):
             outer = b.bores[i - 1].dia if i else (b.od[0].dia if b.od else limit_x)
             _check_corner(s, outer, "back bore", p, external=False)
+
+
+def _corner_start(s: Step, external: bool) -> float:
+    """Diameter where the contour meets a step: the start of its front corner."""
+    sign = 1 if external else -1
+    if s.corner.chamfer:
+        return s.d0 - sign * 2 * s.corner.chamfer[1]
+    if s.corner.radius:
+        return s.d0 - sign * 2 * s.corner.radius
+    if s.corner.cone:
+        return s.corner.cone[0]
+    return s.d0
+
+
+def _check_fillets(
+    steps: list[Step], what: str, limit: float, p: list[str], *, external: bool
+) -> None:
+    """A fillet rounds the root of the shoulder at the back of its step: it must fit along the
+    step (after the front corner) and up (OD) or down (bore) the shoulder to the next step."""
+    sign = 1 if external else -1
+    for i, s in enumerate(steps):
+        r = s.fillet
+        if not r:
+            continue
+        if r + _corner_len(s) > s.z_front - s.z_back + 1e-9:
+            p.append(f"Fillet R{r:g} at the end of {what} {s.dia:g} is longer than the step.")
+        nxt = _corner_start(steps[i + 1], external) if i + 1 < len(steps) else limit
+        if math.isfinite(nxt) and sign * (nxt - (s.dia + sign * 2 * r)) < -1e-9:
+            p.append(
+                f"Fillet R{r:g} at the end of {what} {s.dia:g} is taller than the shoulder it "
+                f"rounds (to {nxt:g})."
+            )
 
 
 def _check_corner(s: Step, other: float, what: str, p: list[str], *, external: bool) -> None:
@@ -994,6 +1094,7 @@ def drawing_profile(geo: Geometry) -> dict[str, Any]:
                 "z_front": s.z_front,
                 "z_back": s.z_back,
                 "corner": _corner_len(s),
+                "root": s.fillet or 0.0,
             }
             for s in ss
         ]
@@ -1234,13 +1335,15 @@ def generate(
         face_end = geo.hole_x  # where the proven program faces to: inside the hole
     w.tool_start(r["tool"], r["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
     stock = float(r["face_stock"])
-    passes = max(1, math.ceil(stock / r["depth_of_cut"] - 1e-9)) if stock > 0 else 1
-    for i in range(passes):
-        z = stock - (i + 1) * stock / passes if stock > 0 else 0.0
+    fin_face = "finish" in vals and bool(geo.od)  # the finishing tool takes the last face cut
+    rest = FACE_FINISH if fin_face else 0.0
+    zs = _face_passes(stock, rest, r["depth_of_cut"])
+    for z in zs:
         w.raw(f"G0Z{fmt(z)}")
         w.raw(f"G1X{fmt(face_end)}F{fmt(r['feed'])}")
         w.raw(f"G0X{fmt(xs)}Z{fmt(c)}")
-    ops.append(_op("rough", r, f"Face to Z0.0 in {passes} pass(es) to X{fmt(face_end)}"))
+    to = f"Z{fmt(zs[-1])}" if zs else "nothing (finish tool faces)"
+    ops.append(_op("rough", r, f"Face to {to} in {len(zs)} pass(es) to X{fmt(face_end)}"))
     if geo.od:
         fin = vals["finish"]
         p, q = 100, 199
@@ -1251,11 +1354,16 @@ def generate(
         w.tool_end()
         ops[-1]["summary"] += f"; rough OD profile N{p}-N{q}"
         w.tool_start(fin["tool"], fin["rpm"], f"G0X{fmt(xs)}Z{fmt(2 * c)}")
+        fe = _finish_face(w, fin, geo.drill[0] if geo.drill else None, face_end, xs, c)
         w.raw(f"G42G0X{fmt(xs)}Z{fmt(c)}")
         w.raw(f"G70P{p}Q{q}")
         w.raw(f"G40G0X{fmt(xs)}Z{fmt(2 * c)}")
         w.tool_end()
-        ops.append(_op("finish", fin, f"Finish OD profile N{p}-N{q}"))
+        ops.append(
+            _op("finish", fin, f"Finish face Z0.0 to X{fmt(fe)}; finish OD profile N{p}-N{q}")
+        )
+        _finish_note(geo, "OD finish", fin["feed"], fin["tool"])
+        _fillet_note(geo, [*geo.od, *(geo.back.od if geo.back else [])], fin["tool"], "OD")
     else:
         w.tool_end()
 
@@ -1275,6 +1383,8 @@ def generate(
         w.raw(f"G40G0X{fmt(xi)}Z{fmt(2 * c)}")
         w.tool_end()
         ops.append(_op("bore", b, f"Rough and finish bore profile N{p}-N{q}"))
+        _finish_note(geo, "Bore finish", b["finish_feed"], b["tool"])
+        _fillet_note(geo, [*geo.bores, *(geo.back.bores if geo.back else [])], b["tool"], "bore")
 
     inner = [g for g in geo.grooves if g.internal]
     if inner:
@@ -1294,17 +1404,26 @@ def generate(
         zp = -(geo.length + back_stock) - (pv["width"] if pv["ref_edge"] == "left" else 0.0)
         w.tool_start(pv["tool"], pv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
         w.raw(f"G0Z{fmt(zp)}")
-        end_x = geo.part_off_end_x if geo.part_off_end_x is not None else 0.0
-        w.raw(f"G1X{fmt(end_x)}F{fmt(pv['feed'])}")
+        end_x = (
+            geo.part_off_end_x
+            if geo.part_off_end_x is not None
+            else _part_off_end(geo, geo.length + back_stock)
+        )
+        _peck_part_off(w, geo.bar, end_x, pv["feed"])
         w.raw(f"G0X{fmt(xs)}")
         w.raw(f"G0Z{fmt(c)}")
         w.tool_end()
         left = f" + {fmt(back_stock)} for facing the back" if back_stock else ""
-        ops.append(_op("part", pv, f"Part off at length {fmt(geo.length)}{left}"))
+        ops.append(
+            _op(
+                "part",
+                pv,
+                f"Part off at length {fmt(geo.length)}{left}, pecking {fmt(PART_PECK)} mm "
+                f"to X{fmt(end_x)}",
+            )
+        )
 
-    w.raw("M05")
-    w.raw("M09")
-    w.raw("M30")
+    w.program_end()
     if geo.back:
         start_n = w.n + 1
         w.lines.insert(header_end, "(1ST OPN)")
@@ -1314,9 +1433,7 @@ def generate(
             f"N{start_n})",
         )
         _second_clamping(w, geo, vals, xs, c, back_stock, ops)
-        w.raw("M05")
-        w.raw("M09")
-        w.raw("M30")
+        w.program_end()
     w.raw("%")
     return Result(w.text(), [], ops, list(geo.notes))
 
@@ -1357,14 +1474,17 @@ def _second_clamping(
     face_end = hole - 2 * nose if hole is not None else -2 * nose
     if hole is not None and not b.drill and geo.hole_x is not None and geo.hole_x < face_end:
         face_end = geo.hole_x  # the proven program faces to here: inside the hole
-    w.tool_start(r["tool"], r["rpm"], f"G0X{fmt(xo)}Z{fmt(c)}")
-    passes = max(1, math.ceil(stock / r["depth_of_cut"] - 1e-9)) if stock > 0 else 1
-    for i in range(passes):
-        z = stock - (i + 1) * stock / passes if stock > 0 else 0.0
+    # the back-face stock was never turned: it is still the bar (or blank) size
+    xf = max(xo, xs) if stock > 0 else xo
+    w.tool_start(r["tool"], r["rpm"], f"G0X{fmt(xf)}Z{fmt(c)}")
+    fin_face = "finish" in vals  # the finishing tool faces to length
+    zs = _face_passes(stock, FACE_FINISH if fin_face else 0.0, r["depth_of_cut"])
+    for z in zs:
         w.raw(f"G0Z{fmt(z)}")
         w.raw(f"G1X{fmt(face_end)}F{fmt(r['feed'])}")
-        w.raw(f"G0X{fmt(xo)}Z{fmt(c)}")
-    summary = f"2nd side: face {fmt(stock)} to length in {passes} pass(es)"
+        w.raw(f"G0X{fmt(xf)}Z{fmt(c)}")
+    left = f" to Z{fmt(zs[-1])}" if zs and zs[-1] > 0 else ""
+    summary = f"2nd side: face {fmt(stock)}{left} in {len(zs)} pass(es)"
     od_light = bool(b.od) and (top - min(_starts(b.od, True))) / 2 <= r["depth_of_cut"] + 1e-9
     if b.od and not od_light:
         p, q = 500, 599
@@ -1375,25 +1495,33 @@ def _second_clamping(
         summary += f"; rough back OD N{p}-N{q}"
     w.tool_end()
     ops.append(_op("rough", r, summary))
-    if b.od:
+    if fin_face or b.od:
         fin = vals["finish"]
-        w.tool_start(fin["tool"], fin["rpm"], f"G0X{fmt(xo)}Z{fmt(2 * c)}")
-        w.raw(f"G42G0X{fmt(xo)}Z{fmt(c)}")
-        if od_light:
-            _profile(w, b.od, 500, 599, xo, fin["feed"], external=True)
-        else:
-            w.raw("G70P500Q599")
-        w.raw(f"G40G0X{fmt(xo)}Z{fmt(2 * c)}")
+        w.tool_start(fin["tool"], fin["rpm"], f"G0X{fmt(xf)}Z{fmt(2 * c)}")
+        what = "2nd side: "
+        if fin_face:
+            fe = _finish_face(w, fin, hole, face_end, xf, c)
+            what += f"finish face to length (Z0.0 to X{fmt(fe)})"
+        if b.od:
+            if fin_face and abs(xo - xf) > 1e-9:  # _finish_face ends at X xf
+                w.raw(f"G0X{fmt(xo)}Z{fmt(2 * c)}")
+            w.raw(f"G42G0X{fmt(xo)}Z{fmt(c)}")
+            if od_light:
+                _profile(w, b.od, 500, 599, xo, fin["feed"], external=True)
+            else:
+                w.raw("G70P500Q599")
+            w.raw(f"G40G0X{fmt(xo)}Z{fmt(2 * c)}")
+            how = "in one pass (only the corner is left)" if od_light else "N500-N599"
+            what += ("; " if fin_face else "") + f"finish back OD {how}"
         w.tool_end()
-        how = "in one pass (only the corner is left)" if od_light else "N500-N599"
-        ops.append(_op("finish", fin, f"2nd side: finish back OD {how}"))
+        ops.append(_op("finish", fin, what))
 
     if b.bores and hole is not None:
         bv = vals["bore"]
         xi = hole - 2 * min(c, 1.0)  # inside the finished hole
         light = (max(_starts(b.bores, False)) - hole) / 2 <= bv["depth_of_cut"] + 1e-9
         p, q = 700, 799
-        w.tool_start(bv["tool"], bv["rpm"], f"G0X{fmt(xi)}Z{fmt(c)}")
+        w.tool_start(bv["tool"], bv["rpm"], f"G0X{fmt(xi)}Z{fmt(2 * c if light else c)}")
         if light:
             w.raw(f"G41G0X{fmt(xi)}Z{fmt(c)}")
             _profile(w, b.bores, p, q, xi, bv["finish_feed"], external=False)
@@ -1441,13 +1569,10 @@ def _cut_grooves(
 ) -> None:
     w.tool_start(gv["tool"], gv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
     for gr in grooves:
-        for z in _plunges(-gr.position, gr.width, gv["width"], gv["ref_edge"]):
-            w.raw(f"G0Z{fmt(z)}")
-            w.raw(f"G1X{fmt(gr.dia)}F{fmt(gv['feed'])}")
-            w.raw(f"G0X{fmt(xs)}")
+        _groove(w, gr, gv, xs, gr.entry + 1.0, sign=1)  # 0.5 a side over the OD it is in
     w.raw(f"G0Z{fmt(c)}")
     w.tool_end()
-    ops.append(_op("groove", gv, f"{side}{len(grooves)} groove(s)"))
+    ops.append(_op("groove", gv, f"{side}{len(grooves)} groove(s), roughed then finished to size"))
 
 
 def _cut_bore_grooves(
@@ -1469,10 +1594,7 @@ def _cut_bore_grooves(
         x = xi(gr)
         if k:
             w.raw(f"G0X{fmt(x)}")
-        for z in _plunges(-gr.position, gr.width, iv["width"], iv["ref_edge"]):
-            w.raw(f"G0Z{fmt(z)}")
-            w.raw(f"G1X{fmt(gr.dia)}F{fmt(iv['feed'])}")
-            w.raw(f"G0X{fmt(x)}")
+        _groove(w, gr, iv, x, x, sign=-1)
         w.raw(f"G0Z{fmt(c)}")
     w.tool_end()
     what = "; ".join(f"Ø{fmt(g.dia)} x {fmt(g.width)} at {fmt(g.position)}" for g in grooves)
@@ -1489,10 +1611,22 @@ def _cut_threads(
     side: str,
 ) -> None:
     w.tool_start(tv["tool"], tv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
+    done: list[str] = []
     for t in threads:
         h = round(0.61343 * t.pitch, 3)  # ISO 68-1 external thread depth
-        minor = t.major - 2 * h
-        w.raw(f"G0X{fmt(t.major + 2 * c)}Z{fmt(t.z_start + c)}")
+        # cut deeper than the basic profile by es + half of Td2, so the pitch diameter lands in
+        # the middle of the class's band (at the basic depth a 6g thread is above its maximum:
+        # the GO ring gauge does not go on)
+        es, _, td2 = iso_external(t.major, t.pitch, t.cls)
+        minor = round(t.major - 2 * h + es - td2 / 2, 3)
+        d2 = t.major - 0.649519 * t.pitch + es - td2 / 2
+        od = f", OD turned to {fmt(t.turned)}" if t.turned is not None else ""
+        assumed = "" if t.cls_given else ", class not on the drawing: 6g assumed"
+        done.append(
+            f"{t.size}x{fmt(t.pitch)}-{t.cls} (pitch dia {d2:.3f} +/-{td2 / 2:.3f}{od}{assumed})"
+        )
+        lead = _thread_lead_in(tv["rpm"], t.pitch, c)
+        w.raw(f"G0X{fmt(t.major + 2 * c)}Z{fmt(t.z_start + lead)}")
         w.raw(
             f"G76P{int(tv['finish_passes']):02d}0060Q{round(tv['min_depth'] * 1000)}"
             f"R{fmt(tv['finish_allowance'])}"
@@ -1503,7 +1637,7 @@ def _cut_threads(
         )
     w.raw(f"G0X{fmt(xs)}Z{fmt(c)}")
     w.tool_end()
-    ops.append(_op("thread", tv, side + ", ".join(f"{t.size}x{fmt(t.pitch)}" for t in threads)))
+    ops.append(_op("thread", tv, side + ", ".join(done)))
 
 
 def _cut_face_grooves(
@@ -1517,25 +1651,51 @@ def _cut_face_grooves(
     """G74 face grooving: peck along Z to the groove depth, stepping across the groove width.
     X is the blade edge the offset is set on; the blade covers `width` towards the other wall."""
     width = float(fv["width"])
-    w.tool_start(fv["tool"], fv["rpm"], f"G0X{fmt(_fg_x(grooves[0], width, fv)[0])}Z{fmt(c)}")
+    feed = float(fv["feed"])
+    dwell = DWELL_REVS * 60 / float(fv["rpm"])
+    gf = GROOVE_FINISH
+    above = min(c, 0.5)  # Z the finishing pass is fed in from (the face is finished at Z0)
+
+    def rough_x(fg: "FaceGroove") -> tuple[float, float]:
+        first, last = _fg_x(fg, width, fv)
+        wall = gf if (first - last) / 2 >= 2 * gf - 1e-9 else 0.0
+        return first - 2 * wall, last + 2 * wall
+
+    w.tool_start(fv["tool"], fv["rpm"], f"G0X{fmt(rough_x(grooves[0])[0])}Z{fmt(c)}")
     for k, fg in enumerate(grooves):
-        x_start, x_end = _fg_x(fg, width, fv)
+        x_first, x_last = _fg_x(fg, width, fv)  # outer wall first, then inner wall
+        x_start, x_end = rough_x(fg)
         if k:  # the first groove's start is the tool's approach
             w.raw(f"G0X{fmt(x_start)}Z{fmt(c)}")
+        # rough: G74 pecks leaving GROOVE_FINISH on the walls and the bottom
         w.raw(f"G74R{fmt(fv['retract'])}")
-        span = abs(x_start - x_end) / 2  # radial distance the blade moves across
+        span = (x_start - x_end) / 2  # radial distance the blade moves across
+        z_rough = -(fg.depth - gf)
         if span > 1e-9:
             n = max(1, math.ceil(span / (0.8 * width) - 1e-9))
             step = span / n  # radial shift per plunge, at most 80 % of the blade
             w.raw(
-                f"G74X{fmt(x_end)}Z{fmt(-fg.depth)}P{round(step * 1000)}"
-                f"Q{round(fv['peck'] * 1000)}F{fmt(fv['feed'])}"
+                f"G74X{fmt(x_end)}Z{fmt(z_rough)}P{round(step * 1000)}"
+                f"Q{round(fv['peck'] * 1000)}F{fmt(feed)}"
             )
         else:
-            w.raw(f"G74Z{fmt(-fg.depth)}Q{round(fv['peck'] * 1000)}F{fmt(fv['feed'])}")
+            w.raw(f"G74Z{fmt(z_rough)}Q{round(fv['peck'] * 1000)}F{fmt(feed)}")
+        # finish: down the outer wall, dwell, across the bottom to the inner wall, dwell, out
+        w.raw(f"G0Z{fmt(c)}")
+        w.raw(f"G0X{fmt(x_first)}")
+        w.raw(f"G0Z{fmt(above)}")
+        w.raw(f"G1Z{fmt(-fg.depth)}F{fmt(feed)}")
+        w.raw(f"G4X{fmt(dwell)}")
+        if abs(x_first - x_last) > 1e-9:
+            w.raw(f"G1X{fmt(x_last)}")
+            w.raw(f"G4X{fmt(dwell)}")
+        w.raw(f"G1Z{fmt(above)}")
         w.raw(f"G0Z{fmt(c)}")
     w.tool_end()
-    what = "; ".join(f"Ø{fmt(fg.outer)}/Ø{fmt(fg.inner)} x {fmt(fg.depth)} deep" for fg in grooves)
+    what = "; ".join(
+        f"Ø{fmt(fg.outer)}/Ø{fmt(fg.inner)} x {fmt(fg.depth)} deep, roughed then finished to size"
+        for fg in grooves
+    )
     ops.append(_op("face_groove", fv, f"{side}face groove {what}"))
 
 
@@ -1552,6 +1712,8 @@ def _starts(steps: list[Step], external: bool) -> list[float]:
     out: list[float] = []
     for s in steps:
         out += [s.dia, s.d0]
+        if s.fillet:
+            out.append(s.dia + sign * 2 * s.fillet)
         if s.corner.chamfer:
             out.append(s.d0 - sign * 2 * s.corner.chamfer[1])
         if s.corner.radius:
@@ -1570,6 +1732,163 @@ def _op(key: str, v: dict[str, Any], summary: str) -> dict[str, Any]:
         "rpm": v.get("rpm"),
         "summary": summary,
     }
+
+
+FACE_FINISH = 0.2  # left on a face by the roughing tool; the finishing tool faces to size
+GROOVE_FINISH = 0.1  # left on each groove wall and the bottom (a side) for the finishing pass
+DWELL_REVS = 1.5  # dwell at a groove bottom: spindle turns, so the bottom is round
+RA_LIMIT = 3.2  # finishing note above this theoretical Ra (um)
+CORNER_FEED = 2 / 3  # finishing feed factor on chamfers, radii and cones (0.15 -> 0.1)
+
+
+def _face_passes(stock: float, rest: float, doc: float) -> list[float]:
+    """Z of each roughing facing pass, from the stock down to `rest` (the finishing stock)."""
+    if stock <= rest + 1e-9:
+        return [] if rest > 0 else [0.0]
+    n = max(1, math.ceil((stock - rest) / doc - 1e-9))
+    return [stock - (i + 1) * (stock - rest) / n for i in range(n)]
+
+
+def _finish_face(
+    w: "_Writer",
+    fin: dict[str, Any],
+    hole: float | None,
+    rough_end: float,
+    x_out: float,
+    c: float,
+) -> float:
+    """The finishing tool faces Z0 (holds the length) and backs off in Z before going out, so it
+    never drags across the finished face. Returns the X it faces to."""
+    nose = fin["tool"].nose_radius
+    if nose is None:
+        end = rough_end
+    else:
+        end = hole - 2 * nose if hole is not None else -2 * nose
+        if hole is not None:
+            end = min(end, max(rough_end, hole - 2 * c))  # inside the hole, past the edge
+    w.raw("G0Z0.0")
+    w.raw(f"G1X{fmt(end)}F{fmt(fin['feed'])}")
+    w.raw(f"G0Z{fmt(c)}")
+    w.raw(f"G0X{fmt(x_out)}Z{fmt(2 * c)}")
+    return end
+
+
+def _fillet_note(geo: Geometry, steps: list[Step], tool: ToolInfo, what: str) -> None:
+    """The insert's nose cannot cut an inside radius smaller than itself."""
+    nose = tool.nose_radius
+    for s in steps:
+        if s.fillet and nose and s.fillet < nose - 1e-9:
+            geo.notes.append(
+                f"Fillet R{fmt(s.fillet)} at the end of {what} {fmt(s.dia)}: the R{fmt(nose)} nose "
+                f"of {tool.tool_code} leaves R{fmt(nose)}. Use a smaller nose for this corner."
+            )
+
+
+def _finish_note(geo: Geometry, what: str, feed: float, tool: ToolInfo) -> None:
+    """Theoretical roughness Ra = f^2 / (32 r) (um, f mm/rev, r mm) for the finishing pass."""
+    r = tool.nose_radius
+    if not r:
+        return
+    ra = feed * feed / (32 * r) * 1000
+    if ra > RA_LIMIT + 1e-9:
+        f32 = math.floor(math.sqrt(3.2 * 32 * r / 1000) * 1000) / 1000
+        f16 = math.floor(math.sqrt(1.6 * 32 * r / 1000) * 1000) / 1000
+        geo.notes.append(
+            f"{what}: F{fmt(feed)} with the R{fmt(r)} nose of {tool.tool_code} gives about "
+            f"Ra {ra:.1f} um (theory, f^2/32r). For Ra 3.2 use F{fmt(f32)} or less, for Ra 1.6 "
+            f"F{fmt(f16)}. Check the drawing's surface finish."
+        )
+
+
+def _groove(
+    w: "_Writer", gr: Groove, v: dict[str, Any], x_out: float, x_back: float, sign: int
+) -> None:
+    """One groove to size: rough plunges leaving GROOVE_FINISH on the walls and the bottom, then
+    one finishing pass down the back wall, along the bottom and up the front wall, with a dwell
+    in each bottom corner. sign = 1 outside (plunge to -X), -1 in a bore (plunge to +X)."""
+    insert = float(v["width"])
+    feed = float(v["feed"])
+    ref = v["ref_edge"]
+    dwell = DWELL_REVS * 60 / float(v["rpm"])
+    z_front = -gr.position
+    wall = GROOVE_FINISH if gr.width - insert >= 2 * GROOVE_FINISH - 1e-9 else 0.0
+    x_rough = gr.dia + sign * 2 * GROOVE_FINISH
+    sized = _plunges(z_front, gr.width, insert, ref)
+    # a groove the insert's own width: one plunge to size, nothing to rough separately
+    rough = [] if len(sized) == 1 else _plunges(z_front - wall, gr.width - 2 * wall, insert, ref)
+    for k, z in enumerate(rough):
+        w.raw(f"G0Z{fmt(z)}")
+        if k == 0 and abs(x_out - x_back) > 1e-9:
+            w.raw(f"G0X{fmt(x_back)}")
+        w.raw(f"G1X{fmt(x_rough)}F{fmt(feed)}")
+        w.raw(f"G0X{fmt(x_back)}")
+    first, last = sized[0], sized[-1]  # offset edge on the front wall / on the back wall
+    # rapid only to where the roughing left the tool clear; feed the last GROOVE_FINISH into the
+    # back wall (it may be a finished shoulder face) and down it
+    start = rough[-1] if rough else last
+    if not rough:  # (after roughing the tool is already there)
+        w.raw(f"G0Z{fmt(start)}")
+    if not rough and abs(x_out - x_back) > 1e-9:
+        w.raw(f"G0X{fmt(x_back)}")
+    if abs(start - last) > 1e-9:
+        w.raw(f"G1Z{fmt(last)}F{fmt(feed)}")
+        w.raw(f"X{fmt(gr.dia)}")
+    else:
+        w.raw(f"G1X{fmt(gr.dia)}F{fmt(feed)}")
+    w.raw(f"G4X{fmt(dwell)}")
+    if abs(last - first) > 1e-9:
+        w.raw(f"G1Z{fmt(first)}")
+        w.raw(f"G4X{fmt(dwell)}")
+    w.raw(f"G1X{fmt(x_back)}")
+    if abs(x_out - x_back) > 1e-9:
+        w.raw(f"G0X{fmt(x_out)}")
+
+
+PART_PECK = 2.0  # part-off: X step (on the diameter) between chip breaks, as O0001-O0003
+PART_BACK = 0.5  # and the back-off after each step
+PART_INSIDE = 2.0  # stop this far (on the diameter) inside the hole the part-off reaches
+DRILL_POINT = 0.3  # 118 deg drill point length / drill diameter
+
+
+def _part_off_end(geo: Geometry, z_cut: float) -> float:
+    """X where the part-off blade has cut the part free: a little inside the hole at the
+    part's (unfaced) back face, or the centre for a solid part."""
+    hole = 0.0
+    if geo.bores and -geo.bores[-1].z_back >= z_cut - 1e-9:
+        hole = geo.bores[-1].dia
+    if geo.drill:
+        dia, tip = geo.drill
+        full = tip - DRILL_POINT * dia  # the drill's depth is programmed to its tip
+        if z_cut <= full + 1e-9:
+            hole = max(hole, dia)
+        elif z_cut < tip:
+            hole = max(hole, dia * (tip - z_cut) / (DRILL_POINT * dia))
+    end = hole - PART_INSIDE
+    return round(end, 1) if end >= 2.0 else 0.0
+
+
+def _peck_part_off(w: "_Writer", bar: float, end_x: float, feed: float) -> None:
+    """Plunge from the bar to end_x in PART_PECK steps, backing off PART_BACK after each step to
+    break the chip (the proven part-offs on this machine)."""
+    xs: list[float] = []
+    x = bar
+    while x - PART_PECK > end_x + 1e-9:
+        x -= PART_PECK
+        xs.append(x)
+    xs.append(end_x)
+    for i, x in enumerate(xs):
+        if i == len(xs) - 1:  # the part breaks free: half feed, no burr or ring torn off
+            w.raw(f"X{fmt(x)}F{fmt(max(round(feed / 2, 3), 0.005))}")
+        else:
+            w.raw(f"G1X{fmt(x)}F{fmt(feed)}" if i == 0 else f"X{fmt(x)}")
+            w.raw(f"X{fmt(x + PART_BACK)}")
+
+
+def _thread_lead_in(rpm: float, pitch: float, c: float) -> float:
+    """Start distance before the thread: the Z axis must reach the pitch speed first (FANUC
+    rule of thumb delta1 = S x P / 1800 x 3.605), and at least 3 pitches."""
+    need = max(c, 3 * pitch, rpm * pitch / 1800 * 3.605)
+    return math.ceil(need * 2 - 1e-9) / 2  # to 0.5 mm
 
 
 def _plunges(z_front: float, width: float, insert: float, ref: str) -> list[float]:
@@ -1597,41 +1916,56 @@ def _profile(
 ) -> None:
     """Finished contour between N p and N q (G71 type I: first block moves X only)."""
     sign = 1 if external else -1  # corners cut in from the outside (OD) or the inside (bore)
-    arc = "G3" if external else "G2"
+    arc = "G3" if external else "G2"  # a convex corner; a fillet (concave) turns the other way
+    root_arc = "G2" if external else "G3"
 
     def corner_start(s: Step) -> float:
-        if s.corner.chamfer:
-            return s.d0 - sign * 2 * s.corner.chamfer[1]
-        if s.corner.radius:
-            return s.d0 - sign * 2 * s.corner.radius
-        if s.corner.cone:
-            return s.corner.cone[0]
-        return s.d0
+        return _corner_start(s, external)
+
+    # Chamfers, radii and cones are finished at CORNER_FEED x the feed (as the proven 3227C07701
+    # program: F0.1 on the corners, F0.15 on the straights): the edge comes out clean and sharp.
+    # G71 ignores F in the P-Q blocks while roughing; G70 uses them.
+    slow_f = round(feed * CORNER_FEED, 3)
+    slow = False
+
+    def mv(line: str, corner: bool = False) -> None:
+        nonlocal slow
+        if corner != slow:
+            line += f"F{fmt(slow_f if corner else feed)}"
+            slow = corner
+        w.raw(line)
 
     w.raw(f"N{p}G0X{fmt(corner_start(steps[0]))}")
     w.raw(f"G1Z{fmt(steps[0].z_front)}F{fmt(feed)}")
     for i, s in enumerate(steps):
         if i:
-            w.raw(f"G1X{fmt(corner_start(s))}")
+            mv(f"G1X{fmt(corner_start(s))}")  # the shoulder (from the fillet's end if any)
         if s.corner.chamfer:
             z = s.z_front - s.corner.chamfer[0]
-            w.raw(f"G1X{fmt(s.dia_at(z))}Z{fmt(z)}")
+            mv(f"G1X{fmt(s.dia_at(z))}Z{fmt(z)}", corner=True)
         elif s.corner.radius:
             r = s.corner.radius
-            w.raw(f"{arc}X{fmt(s.dia_at(s.z_front - r))}Z{fmt(s.z_front - r)}R{fmt(r)}")
+            mv(f"{arc}X{fmt(s.dia_at(s.z_front - r))}Z{fmt(s.z_front - r)}R{fmt(r)}", corner=True)
         elif s.corner.cone:
             x1, z1, x2, z2 = s.corner.cone_points(s.d0, s.z_front)
             blend = s.corner.cone[2]
             if blend > 0:
-                w.raw(f"G1X{fmt(x1)}Z{fmt(z1)}")
-                w.raw(f"{arc}X{fmt(x2)}Z{fmt(z2)}R{fmt(blend)}")
+                mv(f"G1X{fmt(x1)}Z{fmt(z1)}", corner=True)
+                mv(f"{arc}X{fmt(x2)}Z{fmt(z2)}R{fmt(blend)}", corner=True)
             else:
-                w.raw(f"G1X{fmt(x2)}Z{fmt(z2)}")
-        if s.front is None:
-            w.raw(f"G1Z{fmt(s.z_back)}")
+                mv(f"G1X{fmt(x2)}Z{fmt(z2)}", corner=True)
+        if s.front is None and s.fillet:
+            r = s.fillet
+            mv(f"G1Z{fmt(s.z_back + r)}")
+            mv(f"{root_arc}X{fmt(s.dia + sign * 2 * r)}Z{fmt(s.z_back)}R{fmt(r)}", corner=True)
+        elif s.front is None:
+            mv(f"G1Z{fmt(s.z_back)}")
         else:  # taper: one straight line to the end diameter
-            w.raw(f"G1X{fmt(s.dia)}Z{fmt(s.z_back)}")
-    w.raw(f"N{q}G1X{fmt(x_exit)}")
+            mv(f"G1X{fmt(s.dia)}Z{fmt(s.z_back)}")
+    mv(f"N{q}G1X{fmt(x_exit)}")
+
+
+APPROACH_Z = 10.0  # every tool comes in at this Z before going to the clearance
 
 
 class _Writer:
@@ -1645,17 +1979,32 @@ class _Writer:
         self.lines.append(line)
 
     def tool_start(self, tool: ToolInfo, rpm: int, approach: str) -> None:
+        """Tool change at home, then in to the start X at APPROACH_Z and only then to the
+        clearance in Z (G0X..Z10.0 / Z2.0, as every proven program)."""
         self.n += 1
         label = _comment(tool.description) or tool.tool_type.upper().replace("_", " ")
         self.raw(f"N{self.n}({label})")
         self.raw("G28U0W0")
         self.raw(f"G97S{int(rpm)}{self.spindle}")
         self.raw(tool.tool_code)
-        self.raw(f"{approach}M8")
+        m = re.fullmatch(r"G0X(-?[\d.]+)Z(-?[\d.]+)", approach)
+        if m and float(m.group(2)) < APPROACH_Z:
+            self.raw(f"G0X{m.group(1)}Z{fmt(APPROACH_Z)}M8")
+            self.raw(f"G0Z{m.group(2)}")
+        else:
+            self.raw(f"{approach}M8")
 
     def tool_end(self) -> None:
         self.raw("G28U0W0")
         self.raw("M01")
+
+    def program_end(self) -> None:
+        """Coolant off, home with the spindle stopping, end (M09 / G28U0W0M05 / M30)."""
+        if self.lines[-2:] == ["G28U0W0", "M01"]:
+            del self.lines[-2:]
+        self.raw("M09")
+        self.raw("G28U0W0M05")
+        self.raw("M30")
 
     def text(self) -> str:
         return "\n".join(self.lines) + "\n"

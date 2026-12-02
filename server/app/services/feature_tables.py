@@ -47,6 +47,9 @@ FEATURE_TYPES: dict[str, tuple[str, list[tuple[str, str, Kind]]]] = {
     "face": ("Face", [("position", "Position from datum", "mm"), *_TOL]),
     "chamfer": ("Chamfer", [("size", "Size", "mm"), ("angle", "Angle", "deg"), *_TOL]),
     "radius": ("Radius", [("radius", "Radius", "mm"), *_TOL]),
+    # An inside corner radius at the root of a shoulder (e.g. R3 where D22.22 meets D31): the
+    # row comes right after the OD or bore step whose end it rounds.
+    "fillet": ("Fillet (inside corner at a shoulder)", [("radius", "Radius", "mm"), *_TOL]),
     "groove": (
         "Groove",
         [

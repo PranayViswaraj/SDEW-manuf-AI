@@ -80,6 +80,7 @@ const TYPE_LABEL: Record<string, string> = {
   face: 'Face',
   chamfer: 'Chamfer',
   radius: 'Radius',
+  fillet: 'Fillet (inside corner)',
   groove: 'Groove',
   thread: 'Thread',
   drill: 'Drill',
@@ -256,6 +257,25 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
             c.radius,
           );
         pending = { row, axial: r ?? 0 };
+      } else if (f.type === 'fillet') {
+        // the inside radius at the root of the shoulder behind the step before it
+        const r = num(c.radius);
+        row.nominal = r !== null ? `R${r} (shoulder root)` : '';
+        if (r !== null)
+          addChar(
+            {
+              label: `R${r}`,
+              what: `Fillet (row ${n})`,
+              op: side.op,
+              feature: n,
+              nominal: r,
+              upper: tp,
+              lower: tm,
+              programmed: null,
+              xWord: false,
+            },
+            c.radius,
+          );
       } else if (f.type === 'cone') {
         const d = num(c.diameter);
         const a = num(c.angle);

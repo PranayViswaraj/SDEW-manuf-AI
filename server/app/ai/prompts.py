@@ -175,8 +175,10 @@ The table describes turned geometry from a FRONT FACE (Z0), measuring towards th
   allowed right after that taper.
 - A chamfer/radius/cone feature comes IMMEDIATELY BEFORE the OD, taper or bore it belongs to (it
   is the corner at the front of that step). Never two corner features in a row: one step has at
-  most one corner. A concave fillet at the root of a shoulder (G02 into the shoulder), an
-  undercut, or an undimensioned edge break cannot be expressed: put it in not_in_table.
+  most one corner. A concave fillet at the root of a shoulder (e.g. R3 where Ø22.22 meets the
+  Ø31 shoulder) is a "fillet" feature IMMEDIATELY AFTER the OD or bore step whose end it rounds
+  (before the next step's own corner). An undercut or an undimensioned edge break cannot be
+  expressed: put it in not_in_table.
 - Before answering, walk the profile from Z0 to the chuck and check the table is a valid chain:
   each OD/taper starts at least as big as the step before it, corners only in front of a step,
   step lengths (taper lengths included) add up to the overall length.

@@ -1,6 +1,7 @@
 """Drawing-to-program: deterministic generator, proven-program data, drawings, API flow."""
 
 import ast
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,13 @@ from app.gcode.validator import MachineContext, validate
 from app.seed import seed_demo_lmw
 from app.services.feature_tables import data_hash
 from tests.conftest import UserFactory, headers_for
+
+
+def nof(text: str) -> list[str]:
+    """Program lines without a trailing feed word: for checking the geometry of a contour whose
+    corner blocks carry their own (slower) finishing feed."""
+    return [re.sub(r"F[\d.]+$", "", ln) for ln in text.splitlines()]
+
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -156,11 +164,20 @@ def test_geometry_values_are_exact() -> None:
         "N300G0X27.025",
         "G1X26.025Z-0.5",
     ):
-        assert line in text.splitlines()
-    # M30x1.5: ISO depth 0.61343*1.5 = 0.920 -> minor 28.16
-    assert "G76X28.16Z-10.0P920Q300F1.5" in text
-    # groove 4 wide at 11 with a 3 mm insert (left edge): 2 plunges covering Z-11..-15
-    assert "G0Z-14.0" in text and "G0Z-15.0" in text
+        assert line in nof(text)
+    # M30x1.5-6g: ISO depth 0.61343*1.5 = 0.920 (basic minor 28.16), cut deeper by es 0.0315
+    # + Td2/2 0.0748 so the pitch diameter lands mid 6g (28.920, band 28.845-28.994)
+    assert "G76X28.054Z-10.0P920Q300F1.5" in text
+    # groove Ø27 (26.95 mid tol) 4 wide at 11, 3 mm insert set on its left edge: roughed
+    # leaving 0.1 on each wall and the bottom, then one finishing pass: in 0.1 to the back wall
+    # (Z-15 = the Ø45 shoulder), down it, dwell 1.5 turns, along the bottom to the front wall
+    # (blade Z-14..-11), dwell, up the wall to 0.5 a side over the Ø29.975 OD
+    groove = text.split("T0606\n")[1].split("G28U0W0")[0]
+    assert "G0Z-14.1\nG0X30.975\nG1X27.15F0.05\nG0X30.975\nG0Z-14.9\nG1X27.15F0.05" in groove
+    assert (
+        "G0Z-14.9\nG1X27.15F0.05\nG0X30.975\nG1Z-15.0F0.05\nX26.95\nG4X0.075\n"
+        "G1Z-14.0\nG4X0.075\nG1X30.975\nG0X54.0" in groove
+    )
     # part off a 40 long part with a 3 mm blade set on its left edge
     assert "G0Z-43.0" in text
     # facing past the drilled hole by the nose radius
@@ -625,7 +642,8 @@ def test_3773480m01_generates_with_no_questions_on_a_real_machine(
     first, second = text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
     assert "SEARCH N6" in first and first.rstrip().endswith("M30")
     # back end: 2 x 15 deg chamfers on OD and bore, one finishing pass each
-    assert "G1X44.4Z-2.0\nG1Z-4.0" in second and "G1X34.87Z-2.0\nG1Z-5.0" in second
+    back = "\n".join(nof(second))
+    assert "G1X44.4Z-2.0\nG1Z-4.0" in back and "G1X34.87Z-2.0\nG1Z-5.0" in back
     assert "G71" not in second  # nothing to rough: the first clamping finished both diameters
     assert second.rstrip().endswith("M30\n%")
     assert r["controller_problem"] is None  # FANUC 0i-TF, confirmed for all lathes
@@ -755,7 +773,7 @@ def test_second_clamping_matches_the_drawing(
     part_off, back_lines = SECOND_SIDE[part]
     if part_off:
         assert part_off in first.splitlines()
-    lines = second.splitlines()
+    lines = nof(second)
     for want in back_lines:
         assert want in lines, (want, second)
     # the operator restarts at the second clamping's first block by sequence search
@@ -968,7 +986,7 @@ def core_pin() -> dict[str, Any]:
 def test_tapers_are_cut_as_straight_lines_to_the_end_diameter() -> None:
     r = gen(core_pin())
     assert r.problems == [], r.problems
-    lines = r.text.splitlines()
+    lines = nof(r.text)
     # finishing contour: the tip taper runs from X3.4 at Z0 to X3.5 at Z-3.48 in one G1
     assert "G1X3.5Z-3.48" in lines
     assert "G1X8.53Z-11.52" in lines
@@ -989,7 +1007,7 @@ def test_a_parallel_at_the_taper_end_size_continues_it_without_a_step() -> None:
     data["features"][4]["fields"]["tol_minus"] = cell(0.0)  # taper itself untoleranced
     r = gen(data)
     assert r.problems == [], r.problems
-    lines = r.text.splitlines()
+    lines = nof(r.text)
     i = lines.index("G1X21.29Z-57.0")
     assert lines[i + 1 : i + 3] == ["G1X21.29", "G1Z-72.0"]
 
@@ -1128,7 +1146,8 @@ def face_groove_setup() -> dict[str, dict[str, Any]]:
 
 def test_the_face_groove_is_cut_after_turning_the_part_around() -> None:
     """The groove is in the flange (back) face: first side turned, part turned around, then the
-    axial blade pecks the ring to depth with G74, stepping from the outer wall to the inner."""
+    axial blade pecks the ring with G74 leaving 0.1 on the walls and the bottom, and one finishing
+    pass goes down the outer wall, across the bottom and out at the inner wall."""
     res = gen(boss_suction_pipe(), face_groove_setup(), tools=[*TOOLS, FACE_GROOVE_TOOL])
     assert res.text is not None, res.problems
     first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
@@ -1136,11 +1155,25 @@ def test_the_face_groove_is_cut_after_turning_the_part_around() -> None:
     lines = second.splitlines()
     i = lines.index("T0808")
     assert "FACE GROOVE 3MM" in lines[i - 3]  # the N-block comment names the blade
-    # outer wall: X31.88 (offset on the blade's outer edge); last plunge: inner 24 + 2 x 3 = X30.0
-    assert "G0X31.88Z2.0M8" in lines
+    # outer wall X31.88 (offset on the blade's outer edge), inner wall 24 + 2 x 3 = X30.0: the
+    # rough plunges stay 0.1 off each wall (X31.68, X30.2) and the bottom (Z-2.755)
+    assert "G0X31.68Z10.0M8" in lines and "G0Z2.0" in lines
     assert "G74R0.3" in lines
-    # to the middle of 2.79 +0.13 (the proven O0003 finishes at Z-2.85); 0.94 mm across: one step
-    assert "G74X30.0Z-2.855P940Q1000F0.04" in lines
+    assert "G74X30.2Z-2.755P740Q1000F0.04" in lines
+    # finish to the middle of 2.79 +0.13 (the proven O0003 finishes at Z-2.85), dwell 1.5 turns
+    # (600 rpm) in each bottom corner
+    i = lines.index("G74X30.2Z-2.755P740Q1000F0.04")
+    assert lines[i + 1 : i + 10] == [
+        "G0Z2.0",
+        "G0X31.88",
+        "G0Z0.5",
+        "G1Z-2.855F0.04",
+        "G4X0.15",
+        "G1X30.0",
+        "G4X0.15",
+        "G1Z0.5",
+        "G0Z2.0",
+    ]
     assert any("straight walls to Z-2.855" in n for n in res.notes)
     assert any(op["key"] == "face_groove" for op in res.operations)
     assert next(op for op in res.operations if op["key"] == "face_groove")["summary"].startswith(
@@ -1189,8 +1222,9 @@ def test_grooves_and_threads_after_turning_around_are_cut_in_the_second_clamping
     first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
     assert "T0606" not in first and "T0707" not in first
     # groove 15 from the back face on the Ø45 left by side 1 (offset on the left edge: -15 - 3)
-    assert "G0Z-18.0\nG1X40.0F0.05" in second
-    assert "G76X34.16Z-10.0P920Q300F1.5" in second  # M36x1.5 on the back Ø36 step
+    # the groove is the insert's width: one plunge to size from 0.5 a side over the Ø44.975
+    assert "G0Z-18.0\nG0X45.975\nG1X40.0F0.05\nG4X0.075\nG1X45.975\nG0X" in second
+    assert "G76X34.054Z-10.0P920Q300F1.5" in second  # M36x1.5-6g on the back Ø36 step
     assert any(o["summary"].startswith("2nd side: 1 groove") for o in res.operations)
 
 
@@ -1234,9 +1268,10 @@ def test_a_bore_groove_is_plunged_outwards_from_inside_the_bore() -> None:
     lines = res.text.splitlines()
     i = lines.index("T0909")
     # in at X21.025 (0.5 a side inside the Ø22.025 bore it passes), out to Ø28.05 (mid tol)
-    assert lines[i + 1] == "G0X21.025Z2.0M8"
+    assert lines[i + 1 : i + 3] == ["G0X21.025Z10.0M8", "G0Z2.0"]
     body = "\n".join(lines[i:])
-    assert "G0Z-23.0\nG1X28.05F0.03\nG0X21.025\nG0Z2.0" in body
+    # one plunge (the groove is the insert's width) with a dwell for a round bottom
+    assert "G0Z-23.0\nG1X28.05F0.03\nG4X0.15\nG1X21.025\nG0Z2.0" in body
     assert res.text.index("T0909") > res.text.index("T0505")  # after the bore is finished
     assert any(o["key"] == "id_groove" for o in res.operations)
 
@@ -1257,7 +1292,75 @@ def test_a_bore_groove_after_turning_around_is_cut_from_the_back() -> None:
     assert res.text is not None, res.problems
     first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
     assert "T0909" not in first
-    assert "G0X19.0Z2.0M8" in second and "G0Z-8.0\nG1X24.0F0.03\nG0X19.0" in second
+    assert (
+        "G0X19.0Z10.0M8\nG0Z2.0" in second and "G0Z-8.0\nG1X24.0F0.03\nG4X0.15\nG1X19.0" in second
+    )
+
+
+def test_every_tool_comes_in_at_z10_then_to_the_clearance() -> None:
+    """As every proven program: G0X..Z10.0 with the coolant, then Z2.0 (never straight to Z2)."""
+    res = gen()
+    assert res.text is not None, res.problems
+    lines = res.text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("T") and ln[1:].isdigit():
+            assert lines[i + 1].endswith("Z10.0M8"), lines[i : i + 3]
+            assert lines[i + 2].startswith("G0Z"), lines[i : i + 3]
+
+
+def test_the_program_ends_with_coolant_off_and_the_spindle_stopping_at_home() -> None:
+    res = gen()
+    assert res.text is not None, res.problems
+    assert res.text.rstrip().endswith("M09\nG28U0W0M05\nM30\n%")
+    assert "M05\nM09\nM30" not in res.text
+
+
+def test_the_part_off_pecks_and_stops_inside_the_through_hole() -> None:
+    """Sleeve: Ø50 bar, Ø20 drill 45 deep (to its tip) on a 40 part: the point starts at
+    45 - 0.3 x 20 = 39, so at the cut (Z-40) the hole is 20 x (45 - 40) / 6 = 16.7 and the blade
+    stops 2 mm inside it at X14.7 (not X0), pecking 2 mm with 0.5 back."""
+    res = gen()
+    assert res.text is not None, res.problems
+    block = res.text.split("T0404\n")[1].split("G28U0W0")[0].splitlines()
+    assert block[:4] == ["G0X54.0Z10.0M8", "G0Z2.0", "G0Z-43.0", "G1X48.0F0.05"]
+    assert block[4:7] == ["X48.5", "X46.0", "X46.5"]
+    # the last step breaks the part free at half feed
+    assert block[block.index("G0X54.0") - 1] == "X14.7F0.025" and "X0.0" not in block
+    assert all(float(x[1:].split("F")[0]) >= 14.7 for x in block if x.startswith("X"))
+
+
+def test_a_solid_part_is_parted_off_to_the_centre() -> None:
+    data = sleeve()
+    # no drill, no bores (nor the chamfer on the first bore), no groove
+    data["features"] = [f for i, f in enumerate(data["features"]) if i not in (1, 6, 7, 8, 9)]
+    res = gen(data)
+    assert res.text is not None, res.problems
+    block = res.text.split("T0404\n")[1].split("G28U0W0")[0].splitlines()
+    assert block[block.index("G0X54.0") - 1] == "X0.0F0.025"
+
+
+def test_the_thread_starts_far_enough_out_for_the_spindle_sync() -> None:
+    """M30 x 1.5 at 800 rpm: 800 x 1.5 / 1800 x 3.605 = 2.4, 3 pitches = 4.5 -> start 4.5 out."""
+    res = gen()
+    assert res.text is not None, res.problems
+    assert "G0X34.0Z4.5" in res.text.splitlines()
+
+
+def test_the_back_is_faced_from_outside_the_bar_size_stock() -> None:
+    """The back-face stock left by the part-off was never turned: it is still the bar."""
+    data = sleeve()
+    data["features"] = [
+        *data["features"][:6],
+        feat("flip"),
+        feat("bore_groove", diameter=24.0, width=3.0, position=5.0, tol_plus=0.0, tol_minus=0.0),
+    ]
+    data["features"][1] = feat("drill", diameter=20.0, depth=50.0, tol_plus=0.1, tol_minus=0.0)
+    res = gen(data, bore_groove_setup(), tools=[*TOOLS, ID_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")[1]
+    lines = second.splitlines()
+    i = lines.index("T0202")
+    assert lines[i + 1] == "G0X54.0Z10.0M8"  # bar 50 + 2 x 2, not the finished Ø45 + 4
 
 
 @pytest.mark.parametrize(
@@ -1303,3 +1406,163 @@ def test_a_short_drill_from_the_drawing_gets_a_back_drill() -> None:
     assert problems == [] and geo is not None and geo.back is not None
     assert geo.back.drill == (20.0, 15.2)  # no bigger than the front hole; 8 + 24 x 0.3 point
     assert any("Second clamping: drill D20" in n for n in geo.notes)
+
+
+def test_the_finishing_tool_faces_to_length() -> None:
+    """The roughing tool leaves 0.2 on the face; the finishing tool faces Z0 (the length) at the
+    finishing feed and backs off in Z before going out."""
+    res = gen()
+    assert res.text is not None, res.problems
+    rough = res.text.split("T0202\n")[1].split("G71U")[0]
+    assert "G0Z0.2\nG1X18.4F0.2" in rough and "G0Z0.0" not in rough
+    fin = res.text.split("T0303\n")[1].split("G70")[0]
+    assert "G0Z0.0\nG1X18.4F0.15\nG0Z2.0\nG0X54.0Z4.0\nG42G0X54.0Z2.0\n" in fin
+
+
+def test_a_coarse_finishing_feed_is_reported() -> None:
+    """Ra = f^2 / 32r: F0.3 on an R0.4 nose is about Ra 7.0, too rough for a finished OD."""
+    s = setup()
+    s["finish"]["feed"] = 0.3
+    res = gen(s=s)
+    assert res.text is not None, res.problems
+    assert any("OD finish: F0.3" in n and "Ra 7.0" in n for n in res.notes), res.notes
+    assert not any(n.startswith("OD finish") for n in gen().notes)  # F0.15: Ra 1.8, fine
+
+
+def test_corners_are_finished_at_the_slower_corner_feed() -> None:
+    """Chamfers and radii at 2/3 of the finishing feed (proven 3227C07701: F0.1 on corners,
+    F0.15 on the straights); the next straight goes back to the finishing feed."""
+    text = gen().text
+    assert text is not None
+    assert (
+        "N100G0X27.975\nG1Z0.0F0.15\nG1X29.975Z-1.0F0.1\nG1Z-15.0F0.15\nG1X43.975\n"
+        "G3X44.975Z-15.5R0.5F0.1\nG1Z-40.0F0.15\nN199G1X54.0\n" in text
+    )
+
+
+def test_threads_are_cut_to_the_middle_of_6g() -> None:
+    """ISO 965 6g pitch diameter band, checked against ISO 965-2 to within 0.005 mm."""
+    from app.gcode.generator import iso_external
+
+    for d, pitch, top, bottom in (
+        (6, 1.0, 5.324, 5.212),
+        (10, 1.5, 8.994, 8.862),
+        (12, 1.75, 10.829, 10.679),
+        (16, 2.0, 14.663, 14.503),
+        (20, 1.5, 18.994, 18.854),
+        (30, 2.0, 28.663, 28.493),
+    ):
+        es, _, td2 = iso_external(d, pitch, "6g")
+        d2 = d - 0.649519 * pitch
+        assert abs(d2 + es - top) < 0.005 and abs(d2 + es - td2 - bottom) < 0.005, (d, pitch)
+
+
+def test_an_untoleranced_thread_od_is_turned_to_the_6g_major() -> None:
+    """M30x1.5 on an OD with no tolerance: turned to 30 - 0.0315 - 0.233/2 = 29.852."""
+    data = sleeve()
+    for f in data["features"]:
+        if f["fields"].get("diameter", {}).get("value") == 30.0:
+            f["fields"].pop("tol_plus", None)
+            f["fields"].pop("tol_minus", None)
+    res = gen(data)
+    assert res.text is not None, res.problems
+    assert "G1X29.852Z-1.0" in nof(res.text)
+    thread = next(o for o in res.operations if o["key"] == "thread")
+    assert "M30x1.5-6g" in thread["summary"] and "29.852" in thread["summary"]
+
+
+def test_the_drawing_thread_class_is_used() -> None:
+    """6h: no fundamental deviation, pitch dia mid band: X = 28.16 - 0.0748 = 28.085."""
+    data = sleeve()
+    data["features"][-1]["fields"]["tol_class"] = cell("6h")
+    res = gen(data)
+    assert res.text is not None, res.problems
+    assert "G76X28.085Z-10.0P920Q300F1.5" in res.text
+    data["features"][-1]["fields"]["tol_class"] = cell("")
+    res = gen(data)
+    thread = next(o for o in res.operations if o["key"] == "thread")
+    assert "6g assumed" in thread["summary"] and "G76X28.054Z" in res.text
+
+
+def _plain_sleeve() -> dict[str, Any]:
+    """The sleeve without its groove and thread (they sit on the Ø30 step)."""
+    data = sleeve()
+    data["features"] = data["features"][:9]
+    return data
+
+
+def test_a_fillet_rounds_the_root_of_the_shoulder() -> None:
+    """R2 where Ø30 meets the Ø45 shoulder: the Ø30 runs to 2 before the shoulder, a G2 (concave
+    outside, as O0003's G02 X28.22 Z-34 R3) rounds up into it at the corner feed, then the
+    shoulder carries on to the Ø45's own R0.5 at the finishing feed."""
+    data = _plain_sleeve()
+    data["features"].insert(4, feat("fillet", radius=2.0, tol_plus=0.2, tol_minus=-0.2))
+    res = gen(data)
+    assert res.text is not None, res.problems
+    assert (
+        "G1X29.975Z-1.0F0.1\nG1Z-13.0F0.15\nG2X33.975Z-15.0R2.0F0.1\nG1X43.975F0.15\n"
+        "G3X44.975Z-15.5R0.5F0.1\n" in res.text
+    )
+    geo, _ = read_geometry(data)
+    assert geo is not None and geo.od[0].fillet == 2.0
+    v = validate(res.text, MachineContext({t.tool_code for t in TOOLS}, None, 3000))
+    assert v.errors == []
+
+
+def test_a_fillet_in_a_bore_turns_the_other_way() -> None:
+    """R1 at the bottom of the Ø26 bore, down onto the Ø22 step: G3 inside."""
+    data = _plain_sleeve()
+    data["features"].insert(8, feat("fillet", radius=1.0))
+    res = gen(data)
+    assert res.text is not None, res.problems
+    assert "G1Z-9.0F0.12\nG3X24.025Z-10.0R1.0F0.08\nG1X22.025F0.12\n" in res.text
+
+
+def test_fillet_checks() -> None:
+    data = _plain_sleeve()
+    data["features"].insert(4, feat("fillet", radius=8.0))  # 29.975 + 16 > the 43.975 start
+    assert any("taller than the shoulder" in p for p in gen(data).problems)
+    data = _plain_sleeve()
+    data["features"].insert(4, feat("fillet", radius=14.5))  # longer than the 15 long step
+    assert any("longer than the step" in p for p in gen(data).problems)
+    data = _plain_sleeve()
+    data["features"].insert(3, feat("fillet", radius=1.0))  # after a chamfer, not a step
+    assert any("must come right after the OD or bore" in p for p in gen(data).problems)
+    data = _plain_sleeve()
+    data["features"].insert(4, feat("fillet", radius=0.2))  # smaller than the R0.4 nose
+    res = gen(data)
+    assert res.text is not None, res.problems
+    assert any("Fillet R0.2" in n and "leaves R0.4" in n for n in res.notes), res.notes
+
+
+def test_3227c07701_fillet_and_face_groove_follow_the_drawing(
+    client: TestClient, settings: Settings, db: Session, make_user: UserFactory
+) -> None:
+    """Drawing 3227C07701: R3 into the Ø31 shoulder (as O0003: G02 X28.22 Z-34 R3) and the
+    Detail B face groove in the flange, finished to Z-2.855 (O0003: Z-2.85)."""
+    from app.seed import run_seed
+
+    run_seed(settings, db)
+    m = db.scalar(select(Machine).where(Machine.key == "lmw-smarturn-55-04927"))
+    assert m is not None
+    _, r = _plan_and_preview(client, db, headers_for(make_user(Role.PROGRAMMER)), "3227C07701", m)
+    assert r["ok"], r["problems"]
+    first, second = r["text"].split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
+    assert "G1Z-31.0F0.15\nG2X28.22Z-34.0R3.0F0.1\nG1X29.9F0.15\nG1X30.9Z-34.5F0.1\n" in first
+    assert "G1Z-2.855F" in second and "T0808" in second
+
+
+def test_1816c01001_flange_edge_gets_its_chamfer(
+    client: TestClient, settings: Settings, db: Session, make_user: UserFactory
+) -> None:
+    """Drawing 1816C01001: 45 deg x 0.25 on the Ø31 flange edge, cut by the finishing tool in one
+    pass after turning the part around."""
+    from app.seed import run_seed
+
+    run_seed(settings, db)
+    m = db.scalar(select(Machine).where(Machine.key == "lmw-smarturn-55-04927"))
+    assert m is not None
+    _, r = _plan_and_preview(client, db, headers_for(make_user(Role.PROGRAMMER)), "1816C01001", m)
+    assert r["ok"], r["problems"]
+    second = r["text"].split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")[1]
+    assert "N500G0X30.4\nG1Z0.0F0.15\nG1X30.9Z-0.25F0.1\nG1Z-7.1F0.15\n" in second

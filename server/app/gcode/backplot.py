@@ -233,6 +233,8 @@ class _Plotter:
             self.s.x = self.s.z = None  # reference point position is not known
             self.s.drill = None
             return i + 1
+        if 4.0 in gs:
+            return i + 1  # G4 dwell: X/U/P is the time, not a position
         if 50.0 in gs and (b.get("X") or b.get("Z")):
             self.res.warn(b.line_no, "G50 coordinate setting is not drawn; positions reset.")
             self.s.x = self.s.z = None
