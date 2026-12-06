@@ -10,9 +10,11 @@ learned from the company's proven programs (never AI). An engineer or programmer
 it, and it goes to the machine by USB stick today, or over the network once the bridge is in.
 Safety checks at every step, and a log of every action that nobody can edit.
 
-`13 / 13 milestones built` · `11 / 11 steps live` · `581 automated tests passing` · `9 / 9 safety rules enforced and tested` · `6 LMW machines registered` · `5 company programs reproduced`
+`13 / 13 milestones built` · `11 / 11 steps live` · `755 automated tests passing` · `9 / 9 safety rules enforced and tested` · `6 LMW machines registered` · `5 company programs reproduced` · `first FOCAS send to a real 0i-TF done`
 
-📄 **[User manual](docs/ManufAI_User_Manual.pdf)** · **[WiFi bridge guide](docs/ManufAI_WiFi_Bridge_Guide.pdf)** · **[Progress report](docs/ManufAI_Progress_Report.pdf)** · **[Day-1 go-live runbook](docs/go-live.md)**
+🌐 **[Open the app online](https://pranayviswaraj.github.io/SDEW-manuf-AI/)** (runs fully in your browser; no install)
+
+📄 **[User manual](docs/ManufAI_User_Manual.pdf)** · **[How the AI reads a drawing](docs/ai-drawing-reader.md)** · **[WiFi bridge guide](docs/ManufAI_WiFi_Bridge_Guide.pdf)** · **[Progress report](docs/ManufAI_Progress_Report.pdf)** · **[Day-1 go-live runbook](docs/go-live.md)**
 
 </div>
 
@@ -61,7 +63,7 @@ the documents require.
 | [Deployment](docs/deployment.md) | Production setup: HTTPS, PostgreSQL, first admin, health checks, backups, upgrades | ✅ Two ways: one Windows PC (`start-production.ps1`) or Docker with HTTPS |
 | [Go-live runbook](docs/go-live.md) | Day 1: the first part (3773480M01) on LMW SMARTURN 55-04927 by USB stick | ✅ Ready |
 | [FOCAS notes](docs/focas-notes.md) | What to verify on the real 0i-TF on the first day | ✅ Probe tool ready; checks happen at the machine |
-| [Open items](docs/open-items.md) | Every input still needed from the factory | 📋 Drawings, nameplates and the generator are done; the network send still waits on the FOCAS library, the bridge PC and its token |
+| [Open items](docs/open-items.md) | Every input still needed from the factory | 📋 Drawings, nameplates and the generator are done. A program has been sent to a real 0i-TF (55-04927) over Ethernet with FOCAS and read back intact (16 Nov 2026); the always-on bridge still waits on a bridge PC and its token |
 
 ---
 
@@ -75,9 +77,16 @@ flowchart LR
     B -. "today: accepted program on a USB stick" .-> D
 ```
 
-Until the FOCAS library and the bridge PC are in place, the accepted program is downloaded as
-`O1000.NC` and loaded at the machine from a USB stick. The download has the same approval gate as
-sending.
+Until the bridge PC is in place, the accepted program is downloaded as `O1000.NC` and loaded at the
+machine from a USB stick, or sent over a cable from a laptop with `bridge/tools/send_program.py`
+(first done on 55-04927 on 16 Nov 2026: written, read back identical). The download has the same
+approval gate as sending.
+
+**Online version.** The whole app (server included) also runs inside the browser on GitHub Pages:
+**https://pranayviswaraj.github.io/SDEW-manuf-AI/**. The Python server runs in the page with
+Pyodide and keeps its database in the browser. To read drawings there, paste your own Anthropic
+API key on the Drawing to program page: it stays in that browser only and is never sent anywhere
+except to the Anthropic API.
 
 | Part | What it does | Runs on |
 |---|---|---|
@@ -168,11 +177,59 @@ card shows the next action.
    the last saved setup, company-wide reference values from the proven programs, or standard shop
    values, each shown with its source. It writes the second clamping after `M30` for sequence
    search.
-4. **Correct on screen if needed.** The G-code editor keeps colours and line numbers, marks changed
+4. **Watch it machined.** The 3D simulator cuts the part from the bar, block by block, and checks
+   every move: a rapid through metal, the spindle off while cutting, or a tool past centre blocks
+   Accept.
+5. **Correct on screen if needed.** The G-code editor keeps colours and line numbers, marks changed
    lines in amber, and re-runs the validator and tool path as you type. **Reset to
    generated** undoes everything. Nothing is saved until you accept.
 6. **Accept** (engineer or programmer). An edit is saved as v2 "edited from v1 by …", so the audit
    log shows who changed what. Then **Download O1000.NC for a USB stick**.
+
+### 5.2a How the two AI agents read a drawing
+
+Full detail: **[docs/ai-drawing-reader.md](docs/ai-drawing-reader.md)**.
+
+```mermaid
+flowchart LR
+    P["PDF"] --> I["Whole sheet +<br/>zoomed tiles 2576 px"]
+    I --> A1["Agent 1: Extractor<br/>table · 3D shape · callouts · contour"]
+    A1 --> C1{"Program check<br/>balloons 1..N · text layer<br/>contour vs table 0.02 mm"}
+    C1 --> A2["Agent 2: Verifier<br/>checks every value,<br/>own callout list"]
+    A2 --> C2{"Still open?"}
+    C2 -- yes, once --> A2
+    C2 -- no --> R["Only accepted or corrected<br/>values → AI column"]
+    R --> E["Engineer ticks every value"]
+```
+
+- **Model:** Claude Sonnet 5.5 at effort `xhigh` by default (**Read with Opus** for hard drawings),
+  adaptive thinking, strict JSON-schema output, streaming, the drawing cached for the checker.
+  About 7 minutes and $0.80 per drawing; the cost is shown after each read.
+- **Precision:** every page is sent as zoomed, overlapping tiles at the model's full resolution, so
+  stacked tolerances and 0.2 superscripts are read, not guessed. The PDF text layer is used only
+  to prove a number is printed on the sheet.
+- **Completeness:** both agents list every callout with its inspection balloon number and where it
+  went. Code checks the balloons run 1..N, every text-layer number is accounted for, and the
+  point contour matches the table to 0.02 mm. Anything open gets one more checking round, then is
+  listed for the engineer.
+- **Safety:** the checker's job is to find mistakes, not agree. Values it marks unsupported or
+  unclear are dropped; nothing the AI suggests is confirmed until an engineer ticks it.
+
+### 5.2b How the program is generated (precision)
+
+The generator is fixed code (no AI) built from the company's proven programs:
+
+- **Tolerance-middle sizes:** every diameter and length is cut to the middle of its tolerance band.
+- **Threads to ISO 965-1:** the G76 depth puts the pitch diameter in the middle of the drawing's
+  class (6g if none is given); an untoleranced thread OD is turned to the class's major diameter.
+- **Corners and fillets:** chamfers, radii, cones and inside fillets (G2 on the OD, G3 in a bore)
+  are finished at ⅔ of the finish feed, as in the shop's own programs.
+- **Grooves:** OD, bore and face grooves (G74) are roughed, then finished to size with dwells at
+  the bottom.
+- **Second clamping:** features after **Turn part around** are cut from the back face, after `M30`
+  for sequence search.
+- **Checks:** every step must fit (a fillet longer than its step, a bore deeper than the part, an
+  OD that shrinks towards the chuck are errors), and the simulator must run clean before Accept.
 
 ### 5.3 Programs: check, simulate, approve
 
@@ -205,8 +262,10 @@ version and retires the approved one, so an approval always belongs to one exact
 ### 5.4 Parts: the feature table and capability check
 
 A part is a table of values: material grade, bar diameter, overall length, and an ordered list of
-features (OD, bore, face, chamfer, radius, groove, thread, drill, cone/countersink, and a **Turn part
-around** row for the second clamping), each with tolerances.
+features (OD, taper, bore, face, chamfer, radius, fillet, groove, bore groove, face groove, thread,
+drill, cone/countersink, and a **Turn part around** row for the second clamping), each with
+tolerances. Features a lathe can't make (cross holes, flats, slots, saddle cuts) are kept as 3D
+geometry from the AI's reading of the isometric view and shown on the 3D model.
 - Each value has an **AI value** column (filled by the AI reader) and a **Confirmed value**
   with a tick box.
 - **Only an engineer can confirm** the table, and only when every value is entered and ticked.
@@ -553,19 +612,21 @@ One command runs every linter and test suite:
 .\scripts\test.ps1        # Windows PowerShell
 ```
 
-Latest run (15 Nov 2026): **581 tests passed.**
+Latest run (6 Dec 2026): **755 tests passed.**
 
 | Part | Checks | Result |
 |---|---|---|
-| Server | ruff · black · mypy · pytest | ✅ 370 passed, 6 skipped* |
-| Bridge | ruff · black · mypy · pytest | ✅ 97 passed |
-| Web app | eslint · TypeScript · vitest · production build | ✅ 114 passed |
+| Server | ruff · black · mypy · pytest | ✅ 443 passed, 6 skipped* |
+| Bridge | ruff · black · mypy · pytest | ✅ 100 passed |
+| Web app | eslint · TypeScript · vitest · production build | ✅ 212 passed |
 
 <sub>*The skipped tests are the role check on public pages (login, health), which have no role by design.</sub>
 
 The generator tests (`server/tests/test_generator.py`) generate programs from recorded tables of
 the company's drawings (test data only, never used by the app) and check the second clamping, the
-tolerance-middle cuts and that no stored program is used for a part.
+tolerance-middle cuts, ISO thread sizes, fillets and face grooves against the shop's proven
+programs, and that no stored program is used for a part. The simulator tests
+(`web/tests/cnc-checks.test.ts`) run every proven program with zero false alarms.
 
 ---
 
@@ -578,7 +639,7 @@ stock versus cut blank per part. The rest is listed in full in
 
 | Needed | Items | From |
 |---|---|---|
-| **Network send (blocking)** | FANUC FOCAS library (`Fwlib32.dll`), a bridge PC on the machine network, its bridge token | FANUC / LMW, IT |
+| **Network send** | A bridge PC on the machine network and its bridge token (the FOCAS link itself is proven on 55-04927; confirm the `Fwlib64.dll` licence with LMW/FANUC for daily use) | LMW / FANUC, IT |
 | **Factory network** | Machine-only WiFi/VLAN with fixed IPs, signal survey, time sync; IPs of the other five machines | IT, maintenance |
 | **Machine data** | Nameplate limits, turret tool layout and offsets, LMW-specific M codes, parameter 3401 | Shop floor, programmer |
 | **Programmer checks** | The three notes marked **CHECK WITH THE PROGRAMMER** (1816C01001, 1627C00501, 3216C11701), where the proven program and the drawing differ | CNC programmer |
@@ -586,7 +647,7 @@ stock versus cut blank per part. The rest is listed in full in
 
 **Next steps, in order:**
 1. Day 1: the first part 3773480M01 on SMARTURN 55-04927 by USB stick ([go-live.md](docs/go-live.md)).
-2. Get the FOCAS library and set up the bridge PC to send over the network.
+2. Set up the bridge PC to send over the network (the FOCAS send already works from a laptop).
 3. Enter the turret tool lists and machine limits on the Machines page.
 4. Programmer clears the three CHECK notes; run the next parts.
 
@@ -614,6 +675,8 @@ stock versus cut blank per part. The rest is listed in full in
 | [docs/ManufAI_User_Manual.pdf](docs/ManufAI_User_Manual.pdf) | User manual for every role, with screenshots |
 | [docs/ManufAI_WiFi_Bridge_Guide.pdf](docs/ManufAI_WiFi_Bridge_Guide.pdf) | Connecting a lathe over WiFi with the bridge PC |
 | [docs/go-live.md](docs/go-live.md) | Day-1 runbook: the first part by USB stick |
+| [docs/ai-drawing-reader.md](docs/ai-drawing-reader.md) | How the API is called and how the two AI agents extract features precisely |
+| [docs/ai-drawing-extraction-prompts.md](docs/ai-drawing-extraction-prompts.md) | The exact wording of both agents' prompts |
 | [docs/build-plan.md](docs/build-plan.md) | The plan and its 13 milestones (source of truth) |
 | [docs/safety-rules.md](docs/safety-rules.md) | Each safety rule, where it is enforced and its tests |
 | [docs/architecture.md](docs/architecture.md) | How the server, web app and bridge fit together |
