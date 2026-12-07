@@ -756,6 +756,88 @@
       "not_lathe": "This is a flat 2 mm plate (a press or laser-cut part). It is not made on a lathe, so there is no lathe program for it.",
       "header": {},
       "features": []
+    },
+    {
+      "part_number": "2330C07901",
+      "aliases": [
+        "2330C12801"
+      ],
+      "title": "STUD-SPECIAL (composite drawing 2330C12801, issue 05), row 1 of the DIMENSIONS table",
+      "sha256": [
+        "78dda0c9fc57d8ce0e2dc8a92fb1a62d47ae27b30700a15a2a25b3c5920861f7"
+      ],
+      "read_by": "Read by hand on 7 Dec 2026 (A = Ø27.5±0.5, B = 58, C = 25 for 2330C07901)",
+      "header": {
+        "material_grade": "080M40 (EN8)",
+        "bar_diameter": null,
+        "overall_length": 58
+      },
+      "features": [
+        {
+          "type": "chamfer",
+          "fields": {
+            "size": 1,
+            "angle": 45
+          }
+        },
+        {
+          "type": "od",
+          "fields": {
+            "diameter": 12,
+            "length": 44,
+            "tol_plus": 0,
+            "tol_minus": -0.27
+          }
+        },
+        {
+          "type": "thread",
+          "fields": {
+            "size": "M12",
+            "pitch": 1.5,
+            "length": 25,
+            "tol_class": "6g"
+          }
+        },
+        {
+          "type": "fillet",
+          "fields": {
+            "radius": 1
+          }
+        },
+        {
+          "type": "od",
+          "fields": {
+            "diameter": 35,
+            "length": 14,
+            "tol_plus": 0.8,
+            "tol_minus": -0.8
+          }
+        },
+        {
+          "type": "flip",
+          "fields": {}
+        },
+        {
+          "type": "bore",
+          "fields": {
+            "diameter": 27.5,
+            "depth": 10,
+            "tol_plus": 0.5,
+            "tol_minus": -0.5
+          }
+        }
+      ],
+      "not_on_drawing": [
+        "bar_diameter"
+      ],
+      "not_in_table": [
+        "Variant 2330C07901: A=Ø27.5±0.5, B=58, C=25",
+        "Variant 2330C12501: A=Ø25±0.5, B=36, C=18",
+        "Variant 2330C12701: A=Ø25±0.5, B=55, C=25",
+        "R1 (TYP) at the recess bottom corners",
+        "N8 surface finish on the shoulder face",
+        "Alternate material 070M20 (EN3A) BS:970"
+      ]
     }
   ]
 }

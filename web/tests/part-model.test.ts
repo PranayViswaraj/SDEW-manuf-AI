@@ -221,3 +221,73 @@ describe('face groove (3227C07701)', () => {
     ]);
   });
 });
+
+// 2330C07901 STUD-SPECIAL (composite drawing 2330C12801): A = Ø27.5±0.5, B = 58, C = 25
+const STUD: FeatureTableData = {
+  header: { material_grade: c('080M40 (EN8)'), bar_diameter: c(null), overall_length: c(58) },
+  features: [
+    { type: 'chamfer', fields: { size: c(1), angle: c(45) } },
+    { type: 'od', fields: { diameter: c(12), length: c(44), tol_plus: c(0), tol_minus: c(-0.27) } },
+    { type: 'thread', fields: { size: c('M12'), pitch: c(1.5), length: c(25), tol_class: c('6g') } },
+    { type: 'fillet', fields: { radius: c(1) } },
+    { type: 'od', fields: { diameter: c(35), length: c(14) } },
+    { type: 'flip', fields: {} },
+    { type: 'bore', fields: { diameter: c(27.5), depth: c(10), tol_plus: c(0.5), tol_minus: c(-0.5) } },
+  ],
+  contour: {
+    outer: [
+      { z: 0, d: 10, segment: 'start', radius: null, evidence: '' },
+      { z: 1, d: 12, segment: 'line', radius: null, evidence: '' },
+      { z: 43, d: 12, segment: 'line', radius: null, evidence: '' },
+      { z: 44, d: 14, segment: 'arc', radius: 1, evidence: '' },
+      { z: 44, d: 35, segment: 'line', radius: null, evidence: '' },
+      { z: 58, d: 35, segment: 'line', radius: null, evidence: '' },
+    ],
+    inner: [
+      { z: 48, d: 0, segment: 'start', radius: null, evidence: '' },
+      { z: 48, d: 27.5, segment: 'line', radius: null, evidence: '' },
+      { z: 58, d: 27.5, segment: 'line', radius: null, evidence: '' },
+    ],
+  },
+};
+
+describe('the stud: thread, back-face recess, chamfer contour', () => {
+  const m = buildPartModel(STUD);
+
+  it('draws from the contour (a 1 mm chamfer is not a disagreement) with no issues', () => {
+    expect(m.issues).toEqual([]);
+    expect(m.contourCheck).toEqual([]);
+    expect(m.outer[0]).toEqual([0, 5]);
+    expect(m.outerArcs[3]).toBe(1);
+  });
+
+  it('puts the M12x1.5 thread over the first 25 mm with the ISO root diameter', () => {
+    expect(m.threads).toEqual([
+      { p0: 0, p1: 25, major: 12, minor: 10.16, pitch: 1.5, label: 'M12×1.5-6g', internal: false },
+    ]);
+  });
+
+  it('runs the recess from the back face and closes the rest at the axis', () => {
+    expect(m.inner[0]).toEqual([0, 0]);
+    expect(m.inner[m.inner.length - 1]).toEqual([58, 13.75]);
+  });
+});
+
+describe('an incomplete reading never draws a guessed part', () => {
+  it('has no model without the overall length, and says why', () => {
+    const m = buildPartModel({
+      header: { overall_length: c(null) },
+      features: [{ type: 'od', fields: { diameter: c(35), length: c(null) } }],
+    });
+    expect(m.outer).toEqual([]);
+    expect(m.issues).toContain('The overall length has not been read.');
+  });
+
+  it('flags OD steps that do not add up to the overall length', () => {
+    const m = buildPartModel({
+      header: { overall_length: c(58) },
+      features: [{ type: 'od', fields: { diameter: c(35), length: c(14) } }],
+    });
+    expect(m.issues.join(' ')).toMatch(/add up to 14\.000 mm, the overall length is 58\.000/);
+  });
+});

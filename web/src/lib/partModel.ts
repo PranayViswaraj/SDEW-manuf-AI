@@ -71,7 +71,53 @@ export interface PartModel {
   contourCheck: string[];
   /** Non-turned features (cross holes, saddle cuts, flats ...) as the AI read them. */
   solid: SolidFeature[];
+  /** Threads on the part (part coordinates): drawn as dashed root lines, cut as teeth in 3D. */
+  threads: ThreadSpan[];
+  /** How each outer point is reached (from the point contour), for radius labels. */
+  outerArcs: (number | null)[];
+  /** Why the part cannot be drawn exactly as read (empty: it can). With no overall length or no
+   *  OD steps there is no model at all: never a guessed one. */
+  issues: string[];
 }
+
+export interface ThreadSpan {
+  p0: number;
+  p1: number;
+  /** Major and root (minor) diameter, mm. */
+  major: number;
+  minor: number;
+  pitch: number | null;
+  /** e.g. "M12×1.5-6g" */
+  label: string;
+  internal: boolean;
+}
+
+/** ISO metric root diameter: external d3 = d − 1.22687·P, internal D1 = D − 1.08253·P. */
+export function threadMinor(major: number, pitch: number, internal = false): number {
+  return r3(major - (internal ? 1.08253 : 1.22687) * pitch);
+}
+/** ISO coarse pitches by nominal size, for a thread given as "M12" alone. */
+const COARSE: Record<number, number> = {
+  3: 0.5,
+  4: 0.7,
+  5: 0.8,
+  6: 1,
+  8: 1.25,
+  10: 1.5,
+  12: 1.75,
+  14: 2,
+  16: 2,
+  18: 2.5,
+  20: 2.5,
+  22: 2.5,
+  24: 3,
+  27: 3,
+  30: 3.5,
+  33: 3.5,
+  36: 4,
+  42: 4.5,
+  48: 5,
+};
 
 const TYPE_LABEL: Record<string, string> = {
   od: 'OD turn',
@@ -132,6 +178,9 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
     contour: null,
     contourCheck: [],
     solid: data?.solid ?? [],
+    threads: [],
+    outerArcs: [],
+    issues: [],
   };
   const feats = data?.features ?? [];
   const flip = feats.findIndex((f) => f.type === 'flip');
@@ -187,6 +236,7 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
     let pending: { row: PlanRow; axial: number } | null = null;
     // Z of the OD step with a given nominal diameter (for threads)
     const odAt: { nom: number; z: number }[] = [];
+    const boreAt: { nom: number; z: number }[] = [];
     side.list.forEach((f, k) => {
       const n = side.from + k + 1;
       const c = f.fields;
@@ -468,6 +518,7 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
         row.nominal = d !== null ? `Ø${d} to depth ${depth}` : '';
         place(-boreDepth, -depth);
         if (d !== null) {
+          boreAt.push({ nom: d, z: -boreDepth });
           const cut = midTol(d, tp, tm);
           addChar(
             {
@@ -665,7 +716,30 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
         row.nominal = `${size}${pitch ? ` × ${pitch}` : ''}${val(c.tol_class) ? ` ${val(c.tol_class)}` : ''}`;
         const major = Number(size.toUpperCase().match(/M(\d+(?:\.\d+)?)/)?.[1]);
         const at = odAt.find((o) => Math.abs(o.nom - major) < 0.011);
-        if (at) place(at.z, at.z - ln);
+        // an internal thread: on a bore whose size is the thread's minor diameter
+        const inside = at ? undefined : boreAt.find((o) => o.nom < major && major - o.nom < 0.2 * major + 1);
+        const p = pitch ?? (Number.isFinite(major) ? (COARSE[major] ?? null) : null);
+        const from = at ?? inside;
+        if (from) {
+          place(from.z, from.z - ln);
+          if (ln > 0 && Number.isFinite(major)) {
+            const [a, b] = partSpan(from.z, from.z - ln);
+            const cls = val(c.tol_class);
+            out.threads.push({
+              p0: a,
+              p1: b,
+              major,
+              minor: p ? threadMinor(major, p, !!inside) : r3(major * 0.85),
+              pitch: p,
+              label: `M${major}${p ? `×${p}` : ''}${cls ? `-${cls}` : ''}`,
+              internal: !!inside,
+            });
+          }
+        } else
+          out.issues.push(
+            `Thread ${size || '(no size)'} (row ${n}): no OD or bore of that size before it to cut it on.`,
+          );
+        if (!ln) out.issues.push(`Thread ${size || ''} (row ${n}) has no length.`);
       } else if (f.type === 'face') {
         const pos = num(c.position) ?? 0;
         row.nominal = pos ? `at ${pos}` : side.op === 'OP10' ? 'front face' : 'back face';
@@ -690,19 +764,61 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
   for (const ch of out.chars) if (ch.feature === 0 && length !== null) ch.span = [0, length];
   void fId;
 
-  out.outer = outline(odSpans, length, (bar ?? out.maxDia ?? 0) / 2, 'outer');
-  out.inner = outline(holeSpans, length, 0, 'inner');
+  // What stops the part being drawn exactly as read. No length or no OD: no model at all.
+  if (length === null) out.issues.push('The overall length has not been read.');
+  if (!odSpans.length) out.issues.push('No OD steps: the outside of the part has not been read.');
+  if (length !== null && odSpans.length) {
+    const odTotal = sides.reduce(
+      (t, sd) =>
+        t +
+        sd.list
+          .filter((f) => f.type === 'od' || f.type === 'taper')
+          .reduce((u, f) => u + (num(f.fields.length) ?? 0), 0),
+      0,
+    );
+    if (Math.abs(odTotal - length) > 0.05)
+      out.issues.push(
+        `The OD step lengths add up to ${odTotal.toFixed(3)} mm, the overall length is ${length.toFixed(3)} mm.`,
+      );
+  }
+  const buildable = length !== null && length > 0 && odSpans.length > 0;
+  out.outer = buildable ? outline(odSpans, length, (bar ?? out.maxDia ?? 0) / 2, 'outer') : [];
+  out.inner = buildable ? outline(holeSpans, length, 0, 'inner') : [];
+  out.outerArcs = out.outer.map(() => null);
+  if (!buildable) out.threads = [];
 
-  // The AI's point contour: checked against the table, then used for the 3D model and the
-  // section (it has the chamfers and exact corner points the table only implies).
+  // The AI's point contour: checked against the table; when they agree it draws the part (it
+  // has the chamfers, radii and exact corner points the table only implies), else the table's
+  // own outline is drawn and the disagreement is shown.
   const c = data?.contour;
   if (c && c.outer.length >= 2) {
     out.contour = c;
     out.contourCheck = checkContour(c.outer, nominalSpans, length);
-    out.outer = c.outer.map((p) => [p.z, p.d / 2]);
-    if (c.inner.length >= 2) out.inner = c.inner.map((p) => [p.z, p.d / 2]);
+    if (buildable && !out.contourCheck.length) {
+      out.outer = c.outer.map((p) => [p.z, p.d / 2]);
+      out.outerArcs = c.outer.map((p) => (p.segment === 'arc' ? (p.radius ?? null) : null));
+      if (c.inner.length >= 2)
+        out.inner = fullLength(
+          c.inner.map((p) => [p.z, p.d / 2]),
+          length,
+        );
+    } else if (buildable)
+      out.issues.push(
+        "The AI's point contour does not match the feature table: the part is drawn from the table.",
+      );
   }
   if (faceGrooves.length) out.solid = [...out.solid.filter((f) => f.kind !== 'face_groove'), ...faceGrooves];
+  return out;
+}
+
+/** An inside outline from the front face to the back face: a bore or recess that opens in one
+ *  face only is closed at the axis over the rest of the length. */
+function fullLength(pts: [number, number][], length: number | null): [number, number][] {
+  if (!pts.length || length === null) return pts;
+  const out = pts[0][0] > pts[pts.length - 1][0] ? [...pts].reverse() : [...pts];
+  if (out[0][0] > 1e-6) out.unshift([0, 0], [out[0][0], 0]);
+  const last = out[out.length - 1][0];
+  if (last < length - 1e-6) out.push([last, 0], [length, 0]);
   return out;
 }
 
@@ -759,7 +875,8 @@ function checkContour(pts: ContourPoint[], spans: Span[], length: number | null)
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1];
     const b = pts[i];
-    if (b.segment === 'arc' || b.z - a.z < 1) continue;
+    // faces, shoulders and corners (chamfers / short slopes the table does not draw) are skipped
+    if (b.segment === 'arc' || b.z - a.z < 1 || (Math.abs(b.d - a.d) > 1e-6 && b.z - a.z <= 5)) continue;
     const mid = (a.z + b.z) / 2;
     const dc = (a.d + b.d) / 2;
     const cover = spans.filter((s) => s.p0 - 1e-6 <= mid && mid <= s.p1 + 1e-6);

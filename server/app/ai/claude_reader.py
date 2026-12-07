@@ -490,6 +490,8 @@ def contour_gaps(answer: dict[str, Any]) -> list[str]:
         z0, z1 = float(a["z"]), float(b["z"])
         if z1 - z0 < 1.0:  # faces, shoulders, chamfers and small corners
             continue
+        if abs(float(b["d"]) - float(a["d"])) > 1e-6 and z1 - z0 <= 5.0:
+            continue  # a chamfer or short slope at a corner: the table does not draw it
         mid = (z0 + z1) / 2
         d_contour = (float(a["d"]) + float(b["d"])) / 2
         cover = [sp for sp in spans if sp[0] - 1e-6 <= mid <= sp[1] + 1e-6]
@@ -510,6 +512,47 @@ def contour_gaps(answer: dict[str, Any]) -> list[str]:
     return out[:20]
 
 
+def structure_gaps(answer: dict[str, Any]) -> list[str]:
+    """A turned part the program cannot draw or machine as read: no overall length, no OD
+    steps, step lengths that do not add up, a thread with no size or length."""
+    drawing = answer.get("drawing") or {}
+    if drawing.get("not_lathe") or drawing.get("classification") not in (None, "turned part"):
+        return []
+    feats = answer.get("features") or []
+    if not feats:
+        return ["No features at all: the feature table is empty."]
+    out: list[str] = []
+    length = _num_v((answer.get("header") or {}).get("overall_length"))
+    if length is None:
+        out.append(
+            "header.overall_length is null. Read it from the drawing: a number, a letter (e.g. B) "
+            "resolved from the DIMENSIONS table for this part number, or the chain of dimensions."
+        )
+    total = 0.0
+    steps = 0
+    for f in feats:
+        v = _fields(f)
+        if f.get("type") in ("od", "taper"):
+            steps += 1
+            if "length" not in v:
+                out.append(f"An {f.get('type')} row has no length.")
+            total += v.get("length", 0.0)
+            if f.get("type") == "od" and "diameter" not in v:
+                out.append("An od row has no diameter.")
+        if f.get("type") == "thread":
+            names = {str(x.get("name")): x.get("v") for x in f.get("fields") or []}
+            if not names.get("size") or not isinstance(names.get("length"), int | float):
+                out.append("A thread row has no size or no length (the dashed root lines' length).")
+    if not steps:
+        out.append("No OD or taper rows: the outside of the part is not described.")
+    elif length is not None and abs(total - length) > 0.05:
+        out.append(
+            f"The OD and taper step lengths add up to {total:.3f} mm, but the overall length is "
+            f"{length:.3f} mm."
+        )
+    return out
+
+
 @dataclass
 class Gaps:
     """What the readers have not accounted for yet."""
@@ -520,6 +563,7 @@ class Gaps:
     text_only: list[str] = field(default_factory=list)  # text-layer numbers nobody accounted for
     contour: list[str] = field(default_factory=list)  # contour and table disagree
     solid: list[str] = field(default_factory=list)  # non-turned features incomplete
+    structure: list[str] = field(default_factory=list)  # the part cannot be drawn as read
     no_contour: bool = False  # the reader gave no point contour
     highest_balloon: int | None = None
 
@@ -531,15 +575,26 @@ class Gaps:
             or self.text_only
             or self.contour
             or self.solid
+            or self.structure
         )
 
     def serious(self) -> bool:
         """Gaps worth a second checking round: a callout or balloon not found or not placed, or
         the point contour and the feature table describing different parts."""
-        return bool(self.unaccounted or self.missing_balloons or self.first_only or self.contour)
+        return bool(
+            self.unaccounted
+            or self.missing_balloons
+            or self.first_only
+            or self.contour
+            or self.structure
+        )
 
     def message(self, *, first_round: bool) -> str:
         lines: list[str] = []
+        if self.structure:
+            lines.append(
+                "The table does not describe a part that can be drawn: " + "; ".join(self.structure)
+            )
         if self.unaccounted:
             lines.append("Callouts not accounted for in the table: " + "; ".join(self.unaccounted))
         if self.missing_balloons:
@@ -580,6 +635,7 @@ class Gaps:
         out += [f"Number printed on the drawing, not accounted for: {x}" for x in self.text_only]
         out += [f"Contour check: {x}" for x in self.contour]
         out += [f"3D model: {x}" for x in self.solid]
+        out = [f"Part not complete: {x}" for x in self.structure] + out
         if self.no_contour:
             out.append("No point contour (mm from the front face) was given: compare by eye.")
         return out[:40]
@@ -620,6 +676,7 @@ def completeness(
     final = (latest.get("corrected") if check is not None else first) or {}
     g.contour = contour_gaps(final)
     g.solid = solid_gaps(final)
+    g.structure = structure_gaps(final)
     g.no_contour = (
         bool(final.get("features")) and len((final.get("contour") or {}).get("outer") or []) < 2
     )

@@ -105,6 +105,55 @@ Fill drawing.shape_3d:
   evidence: the view and the dimensions it comes from ("SECTION A-A: Ø16.5/Ø19.5, 7° taper;
   15 from the back face -> z 35").
 
+STEP 2c - Read the views like a draughtsman: hatching, hidden lines, threads
+- In a SECTION view the HATCHED areas are cut material and a WHITE area inside the outline is
+  EMPTY: a bore, recess, counterbore or cup. Trace the boundary of the hatching all the way
+  round: every step in it is a feature with its own diameter and depth. A part whose section is
+  hatched only in thin strips round a white pocket is HOLLOW there, never solid.
+- A recess / counterbore / cup opening in an END FACE (white in the section, a ring in the
+  isometric view, a second circle inside the outline in the end view) is a "bore" row in the
+  clamping of the face it opens in (after "flip" for the back face): diameter, and depth from
+  that face. Its corner radii (e.g. R1 TYP) are "fillet" rows or not_in_table.
+- DASHED (hidden / thin) lines mean something; account for every one:
+  - Two dashed lines parallel to the axis just inside an outside diameter, running from an end
+    of the part over a length, are the ROOT (minor diameter) of an EXTERNAL THREAD; the solid
+    outline is the major diameter. The thread runs exactly as far as the dashed lines; that
+    length is the thread length (it is usually dimensioned, e.g. C or 25). In the end view the
+    thread shows as a dashed (often 3/4) circle inside the outline.
+  - Dashed lines just OUTSIDE a bore line are an INTERNAL thread (its major diameter).
+  - Other dashed lines are hidden edges of internal features (bores, drills, cross holes).
+  A thread is a "thread" row (size, pitch, length, class) right after the OD (or bore) step
+  it is cut on, and its length must agree with the dashed length.
+- "(TYP)" on a radius or chamfer applies to EVERY similar corner on the part: list each one.
+
+STEP 2d - Composite drawings: letters (A, B, C ...) and a DIMENSIONS table
+Some drawings cover several part numbers (title "...(COMP)", a table S.NO / PART NO. /
+DESCRIPTION / DIMENSIONS A B C, a part-number list). The views then carry LETTERS in place of
+numbers, and the table gives each part number's value for each letter. Then:
+- Take the row of the part number the user typed (match ignoring spaces and case). If it
+  matches no row, take the FIRST row and ask in questions_for_engineer which part number to
+  make, naming every row.
+- Replace EVERY letter by that row's value with its tolerance (A = Ø27.5±0.5 -> diameter 27.5,
+  tol_plus 0.5, tol_minus -0.5). A letter is a real dimension (an overall length, a diameter, a
+  thread length): never leave it null and never drop it. Evidence: "B = 58 for 2330C07901,
+  DIMENSIONS table row 1; B spans the front face to the back face in SECTION A-A".
+- Put every row of the table in not_in_table, one line each:
+  "Variant 2330C12501: A=Ø25±0.5, B=36, C=18".
+- Use the table as it is drawn now; the change record only explains history.
+- header.overall_length is NEVER null for a turned part whose length is dimensioned in any
+  form (a number, a letter from the table, or a chain of dimensions to add up): the program
+  cannot draw or machine the part without it.
+
+STEP 2e - Exact sizes and angles for the 3D model and the dimensioned drawing
+The program draws the part from your numbers and labels every diameter, length, chamfer, radius
+and angle on it, like a CAD measurement. So:
+- Every OD step, bore, recess, groove, thread, chamfer and radius gets its own number; nothing is
+  left to "typical".
+- Every angle is a number: chamfer 1X45° -> size 1, angle 45; a taper's angle per side; a
+  cone's angle from the axis; a countersink's included angle halved.
+- Every step's length comes from the dimensions (chain or baseline), and all of them add up to
+  the overall length exactly.
+
 STEP 3 - General tolerances (title block tables)
 Read the drawing's OWN tables; do not assume. Typical TAFE values, to check against what you read:
 - Dimensional (machined): above 1 up to 6: ±0.2; above 6 up to 30: ±0.5; above 30 up to 120: ±0.8;
@@ -277,6 +326,15 @@ COMPLETENESS (the most important check)
 
 Then check the whole table:
 - Classification (turned part vs assembly/tube/other) is right.
+- Composite drawings: if the views carry LETTERS (A, B, C) with a DIMENSIONS table, every letter
+  is replaced by the value of the right part-number row (the one typed, else the first row, with
+  a question), with its tolerance; every row of the table is in not_in_table; the overall
+  length is never null when it is a letter or a chain of dimensions.
+- Sections: every white (unhatched) area inside a section outline is a bore, recess or cup in
+  the table; a recess in the back face is a "bore" row after "flip". Every dashed line is
+  accounted for: dashed lines inside an OD from its end are an external thread's root, and the
+  thread row's length equals the dashed length.
+- Every chamfer, taper and cone has its angle as a number; every "(TYP)" corner is listed.
 - Clamping order: OD steps grow towards the chuck within each clamping; a flip is present when the
   part has to be turned around; feature order is valid (corner feature directly before its
   OD/taper/bore, never two corner features in a row).

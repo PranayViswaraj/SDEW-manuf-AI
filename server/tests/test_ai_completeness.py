@@ -358,3 +358,74 @@ def test_a_contour_mismatch_costs_the_second_look_and_the_contour_is_kept(
     assert "point contour and the feature table disagree" in second
     contour = result.table.model_dump()["contour"]
     assert [p["z"] for p in contour["outer"]] == [0, 34, 34, 62]  # saved with the table
+
+
+# ------------------------------------------------------------------ the part as read
+
+
+def _row(t: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "type": t,
+        "fields": [
+            {"name": k, "v": v, "evidence": "", "confidence": 1, "source": "drawing"}
+            for k, v in fields.items()
+        ],
+    }
+
+
+def _stud(length: float | None) -> dict[str, Any]:
+    return {
+        "drawing": {"classification": "turned part", "not_lathe": None},
+        "header": {"overall_length": {"v": length}},
+        "features": [
+            _row("chamfer", size=1, angle=45),
+            _row("od", diameter=12, length=44, tol_plus=0, tol_minus=-0.27),
+            _row("thread", size="M12", pitch=1.5, length=25, tol_class="6g"),
+            _row("fillet", radius=1),
+            _row("od", diameter=35, length=14),
+            _row("flip"),
+            _row("bore", diameter=27.5, depth=10, tol_plus=0.5, tol_minus=-0.5),
+        ],
+        "contour": {
+            "outer": [
+                {"z": 0, "d": 10, "segment": "start"},
+                {"z": 1, "d": 12, "segment": "line"},
+                {"z": 43, "d": 12, "segment": "line"},
+                {"z": 44, "d": 14, "segment": "arc", "radius": 1},
+                {"z": 44, "d": 35, "segment": "line"},
+                {"z": 58, "d": 35, "segment": "line"},
+            ]
+        },
+    }
+
+
+def test_a_complete_stud_has_no_structure_or_contour_gaps() -> None:
+    from app.ai.claude_reader import contour_gaps, structure_gaps
+
+    stud = _stud(58)
+    assert structure_gaps(stud) == []
+    assert contour_gaps(stud) == []  # the 1 mm chamfer is a corner, not a disagreement
+
+
+def test_a_letter_length_left_unread_forces_another_round() -> None:
+    from app.ai.claude_reader import structure_gaps
+
+    stud = _stud(None)  # B = 58 from the DIMENSIONS table not resolved
+    gaps = structure_gaps(stud)
+    assert any("overall_length is null" in g for g in gaps)
+    first = {**stud, "callouts": []}
+    g = completeness(first, None, [])
+    assert g.serious()
+    assert "does not describe a part that can be drawn" in g.message(first_round=True)
+    assert g.for_engineer()[0].startswith("Part not complete:")
+
+
+def test_step_lengths_must_add_up_and_threads_need_a_length() -> None:
+    from app.ai.claude_reader import structure_gaps
+
+    stud = _stud(60)
+    stud["features"][2] = _row("thread", size="M12", pitch=1.5)
+    gaps = structure_gaps(stud)
+    assert any("add up to 58.000 mm, but the overall length is 60.000" in g for g in gaps)
+    assert any("thread row has no size or no length" in g for g in gaps)
+    assert structure_gaps({**stud, "drawing": {"classification": "assembly"}}) == []

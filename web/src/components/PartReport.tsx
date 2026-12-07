@@ -4,6 +4,7 @@ import { type Characteristic, type PartModel, type PlanRow, xWords } from '../li
 import { cutters, describeSolid } from '../lib/solidCuts';
 
 const PartPreview3D = lazy(() => import('./PartPreview3D'));
+const DimensionedDrawing = lazy(() => import('./DimensionedDrawing'));
 
 /** Two readings within this are the same value written with different rounding. */
 const ROUND = 0.005;
@@ -37,61 +38,6 @@ function verdictOf(c: Characteristic): { verdict: Verdict; dev: number | null } 
   if (tol) return { verdict: 'in tolerance', dev };
   if (dev === null) return { verdict: 'general', dev };
   return { verdict: Math.abs(dev) < 1e-9 ? 'matches' : 'matches (rounding)', dev };
-}
-
-/** 2D section of the part: outline mirrored about the axis, bores dashed, the selection in blue. */
-function ProfileSvg({ model, highlight }: { model: PartModel; highlight: [number, number] | null }) {
-  const { outer, inner } = model;
-  if (outer.length < 2) return null;
-  const L = outer[outer.length - 1][0];
-  const R = Math.max(...outer.map((o) => o[1]), 1);
-  const W = 640;
-  const H = 170;
-  const pad = 16;
-  const s = Math.min((W - 2 * pad) / L, (H - 2 * pad) / (2 * R));
-  const cx = (W - L * s) / 2;
-  const cy = H / 2;
-  const x = (p: number) => cx + p * s;
-  const top = outer.map(([p, r]) => `${x(p).toFixed(1)},${(cy - r * s).toFixed(1)}`);
-  const bot = [...outer].reverse().map(([p, r]) => `${x(p).toFixed(1)},${(cy + r * s).toFixed(1)}`);
-  const holes = inner.filter(([, r]) => r > 0);
-  const hx0 = highlight ? x(highlight[0]) : 0;
-  const hx1 = highlight ? x(highlight[1]) : 0;
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Part profile">
-      <line x1={0} x2={W} y1={cy} y2={cy} stroke="#94a3b8" strokeDasharray="10 4 2 4" strokeWidth={0.8} />
-      <polygon points={[...top, ...bot].join(' ')} fill="#e2e8f0" stroke="#334155" strokeWidth={1.2} />
-      {holes.length > 0 &&
-        [-1, 1].map((sg) => (
-          <polyline
-            key={sg}
-            points={inner.map(([p, r]) => `${x(p).toFixed(1)},${(cy + sg * r * s).toFixed(1)}`).join(' ')}
-            fill="none"
-            stroke="#475569"
-            strokeDasharray="4 3"
-            strokeWidth={1}
-          />
-        ))}
-      {highlight && (
-        <g aria-hidden="true">
-          {hx1 - hx0 > 1.5 ? (
-            <rect
-              x={hx0}
-              y={pad / 2}
-              width={hx1 - hx0}
-              height={H - pad}
-              rx={3}
-              fill="rgb(14 165 233 / 0.18)"
-              stroke="#0284c7"
-              strokeWidth={1.2}
-            />
-          ) : (
-            <line x1={hx0} x2={hx0} y1={pad / 2} y2={H - pad / 2} stroke="#0284c7" strokeWidth={2.5} />
-          )}
-        </g>
-      )}
-    </svg>
-  );
 }
 
 /** Tolerance band: green band = toleranced range, tick = nominal, dot = the AI's reading
@@ -482,24 +428,49 @@ export default function PartReport({
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-linear-to-b from-slate-50 to-slate-100">
               {has3d ? (
                 <Suspense fallback={<div className="h-[260px]" />}>
-                  <PartPreview3D outer={model.outer} inner={model.inner} solid={model.solid} height={260} />
+                  <PartPreview3D
+                    outer={model.outer}
+                    inner={model.inner}
+                    solid={model.solid}
+                    threads={model.threads}
+                    height={300}
+                  />
                 </Suspense>
               ) : (
-                <p className="flex h-[120px] items-center justify-center p-4 text-sm text-slate-500">
-                  Enter the overall length and the OD steps to see the part.
-                </p>
+                <div
+                  className="m-3 rounded-lg border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900"
+                  role="alert"
+                >
+                  <p className="font-semibold">The part cannot be drawn: the reading is not complete</p>
+                  <p className="mt-0.5 text-xs">
+                    No model is shown rather than a guessed one. Fix these in the feature table (or read the
+                    drawing again):
+                  </p>
+                  <ul className="mt-1 list-disc pl-5 text-xs">
+                    {model.issues.map((x) => (
+                      <li key={x}>{x}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
               {has3d && (
                 <p className="px-3 pb-2 text-xs text-slate-500">
-                  Built from the table · L {model.length?.toFixed(3) ?? '?'} · Ø
-                  {model.maxDia?.toFixed(3) ?? '?'} max · drag to turn
+                  Isometric · L {model.length?.toFixed(3)} · Ø{model.maxDia?.toFixed(3)} max
+                  {model.threads.length ? ` · ${model.threads.map((t) => t.label).join(', ')}` : ''} · drag to
+                  turn
                 </p>
+              )}
+              {has3d && model.issues.length > 0 && (
+                <ul className="mx-3 mb-2 list-disc rounded-md bg-amber-50 py-1.5 pr-2 pl-6 text-xs text-amber-900 ring-1 ring-amber-200">
+                  {model.issues.map((x) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                </ul>
               )}
             </div>
             {has3d && (
-              <div className="rounded-xl border border-slate-200 bg-white p-2">
-                <ProfileSvg model={model} highlight={highlight} />
-                <p className="px-1 pb-0.5 text-xs text-slate-500" aria-live="polite">
+              <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                <p className="text-xs text-slate-500" aria-live="polite">
                   {sel
                     ? `${sel.tag} ${sel.label}: ${sel.what}, ${sel.op}`
                     : planPick
@@ -546,6 +517,20 @@ export default function PartReport({
             {stat('Material', model.material ?? '–')}
           </dl>
         </div>
+      )}
+
+      {has3d && (
+        <section
+          className="overflow-hidden rounded-xl border border-slate-200 bg-white p-2 shadow-sm"
+          aria-label="Dimensioned drawing"
+        >
+          <h3 className="px-1 pt-1 text-sm font-semibold text-slate-800">
+            Dimensioned drawing (from the read values)
+          </h3>
+          <Suspense fallback={<div className="h-[320px]" />}>
+            <DimensionedDrawing model={model} highlight={highlight} />
+          </Suspense>
+        </section>
       )}
 
       {!empty && (
