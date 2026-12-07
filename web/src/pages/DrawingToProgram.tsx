@@ -1013,6 +1013,8 @@ export default function DrawingToProgram() {
       .catch(() => setAiReader(null));
   }, [aiStatusReload]);
   const [aiStarting, setAiStarting] = useState(false);
+  // the part number on the drawing to make, when the drawing lists several (letters A, B, C)
+  const [aiVariant, setAiVariant] = useState('');
 
   const reloadMachines = useCallback(() => {
     api
@@ -1831,6 +1833,21 @@ export default function DrawingToProgram() {
                           Read with AI: Sonnet, about 5 minutes and well under $1 a drawing. Read with Opus:
                           more thorough for dense or poor drawings, about 10 minutes and about $2.
                         </span>
+                        <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-sky-950">
+                          <span className="font-medium">Part number on the drawing to make</span>
+                          <input
+                            className="input h-8 w-48 py-1 font-mono text-xs"
+                            value={aiVariant}
+                            maxLength={64}
+                            placeholder="e.g. 2330C12501"
+                            onChange={(e) => setAiVariant(e.target.value)}
+                          />
+                          <span className="text-sky-900/80">
+                            For a drawing that lists several part numbers with a DIMENSIONS table (A, B, C):
+                            the letters are read from this part number&apos;s row. Empty: this part&apos;s own
+                            number.
+                          </span>
+                        </label>
                       </span>
                       {(['sonnet', 'opus'] as const).map((m) => (
                         <button
@@ -1849,7 +1866,10 @@ export default function DrawingToProgram() {
                             setAiStarting(true);
                             try {
                               const info = await api.post<KnownDrawingInfo>(
-                                `/drawings/${selectedDrawing.id}/ai-read${m === 'opus' ? '?model=opus' : ''}`,
+                                `/drawings/${selectedDrawing.id}/ai-read?${new URLSearchParams({
+                                  ...(m === 'opus' ? { model: 'opus' } : {}),
+                                  ...(aiVariant.trim() ? { variant: aiVariant.trim() } : {}),
+                                }).toString()}`,
                               );
                               if (info.job_id) {
                                 setKnownInfo(null);

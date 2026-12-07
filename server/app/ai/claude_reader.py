@@ -215,7 +215,7 @@ class ClaudeDrawingReader(DrawingReader):
                 self.effort = saved
 
     async def aextract(self, drawing: list[dict[str, Any]], part_number: str) -> dict[str, Any]:
-        hint = f"Part number typed by the user: {part_number}." if part_number else ""
+        hint = _part_hint(part_number)
         answer = await self._agent(
             extractor_system(),
             [
@@ -229,11 +229,17 @@ class ClaudeDrawingReader(DrawingReader):
         return answer
 
     async def averify(
-        self, drawing: list[dict[str, Any]], claim: dict[str, Any], gaps: str = ""
+        self,
+        drawing: list[dict[str, Any]],
+        claim: dict[str, Any],
+        gaps: str = "",
+        part_number: str = "",
     ) -> dict[str, Any]:
         text = "The first reader's JSON for the attached drawing (a claim to test):\n" + json.dumps(
             claim, ensure_ascii=False
         )
+        if hint := _part_hint(part_number):
+            text = hint + "\n\n" + text
         if gaps:
             text += "\n\n" + gaps
         answer = await self._agent(
@@ -278,7 +284,9 @@ class ClaudeDrawingReader(DrawingReader):
             first = await self.aextract(drawing, part_number)
             say("verify", 1)  # agent 2: checks every value, makes its own callout inventory
             gaps = completeness(first, None, images.text_numbers)
-            rounds = [await self.averify(drawing, first, gaps.message(first_round=True))]
+            rounds = [
+                await self.averify(drawing, first, gaps.message(first_round=True), part_number)
+            ]
             gaps = completeness(first, rounds[-1], images.text_numbers)
             # A second look only when something is still provably open: a callout or balloon
             # not accounted for, or the point contour and the table describing different parts.
@@ -289,7 +297,10 @@ class ClaudeDrawingReader(DrawingReader):
                 say("verify", 2)
                 rounds.append(
                     await self.averify(
-                        drawing, rounds[-1]["corrected"], gaps.message(first_round=False)
+                        drawing,
+                        rounds[-1]["corrected"],
+                        gaps.message(first_round=False),
+                        part_number,
                     )
                 )
                 gaps = completeness(first, rounds[-1], images.text_numbers)
@@ -510,6 +521,18 @@ def contour_gaps(answer: dict[str, Any]) -> list[str]:
                 f"feature table Ø{d_table:.3f}."
             )
     return out[:20]
+
+
+def _part_hint(part_number: str) -> str:
+    """The part to make, for both agents. On a drawing that lists several part numbers with a
+    DIMENSIONS table, it says which row the letters (A, B, C) are read from."""
+    if not part_number.strip():
+        return ""
+    return (
+        f"The part to make is {part_number.strip()}. If the drawing lists several part numbers "
+        "(a DIMENSIONS table with letters A, B, C), read every letter from the row of THIS part "
+        "number, not from another row."
+    )
 
 
 def structure_gaps(answer: dict[str, Any]) -> list[str]:

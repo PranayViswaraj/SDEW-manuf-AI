@@ -203,3 +203,27 @@ def test_standard_bar_size() -> None:
     assert standard_bar({"features": [od(38.0)]})[0] == 40.0
     assert standard_bar({"features": [od(48.0)]})[0] == 50.0
     assert standard_bar({"features": []}) is None
+
+
+def test_read_a_chosen_part_number_of_a_composite_drawing(
+    client: TestClient, role_headers: dict[str, dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's part is "stud-test"; the drawing lists 3 part numbers: the engineer picks one."""
+    from app.api import drawings as api_mod
+
+    eng = role_headers["engineer"]
+    client.post("/api/feature-tables", json={"part_number": "stud-test"}, headers=eng)
+    did = client.post(
+        "/api/drawings",
+        data={"part_number": "stud-test"},
+        files={"file": ("stud.pdf", PDF, "application/pdf")},
+        headers=eng,
+    ).json()["id"]
+    fake = FakeClient([extraction(), verdict(extraction())])
+    monkeypatch.setattr(api_mod, "ai_reader_enabled", lambda: True)
+    monkeypatch.setattr(api_mod, "get_drawing_reader", lambda: reader(fake))
+    r = client.post(f"/api/drawings/{did}/ai-read?variant=2330C12501", headers=eng)
+    assert r.status_code == 200 and r.json()["variant"] == "2330C12501"
+    first = json.dumps(fake.calls[0]["messages"], ensure_ascii=False)
+    assert "The part to make is 2330C12501" in first
+    assert "stud-test" not in first

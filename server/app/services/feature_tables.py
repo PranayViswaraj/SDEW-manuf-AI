@@ -233,8 +233,51 @@ def _check_cell(where: str, kind: Kind, cell: Cell) -> None:
                 raise FeatureTableError(f"{where}: angle must be 0-180 degrees.")
 
 
+_STEPS = ("od", "taper", "bore")
+_CORNERS = ("chamfer", "radius", "cone")
+
+
+def arrange_features(features: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put the rows in the order the program needs, every time, whatever order they came in:
+    a corner (chamfer / radius / cone) directly before the OD, taper or bore it sits on, a fillet
+    directly after the step whose end it rounds, and the other rows (thread, grooves, drill,
+    face, face groove) after them. The steps keep their order, and nothing moves across the
+    "Turn part around" row: each clamping is arranged on its own."""
+    out: list[dict[str, Any]] = []
+    side: list[dict[str, Any]] = []
+    for f in [*features, None]:
+        if f is not None and f.get("type") != "flip":
+            side.append(f)
+            continue
+        loose: list[dict[str, Any]] = []  # rows before the first step
+        units: list[dict[str, list[dict[str, Any]]]] = []
+        corners: list[dict[str, Any]] = []
+        for row in side:
+            t = row.get("type")
+            if t in _CORNERS:
+                corners.append(row)
+            elif t in _STEPS:
+                units.append({"corners": corners, "step": [row], "fillets": [], "after": []})
+                corners = []
+            elif t == "fillet" and units:
+                units[-1]["fillets"].append(row)
+            elif units:
+                units[-1]["after"].append(row)
+            else:
+                loose.append(row)
+        out += loose
+        for u in units:
+            out += u["corners"] + u["step"] + u["fillets"] + u["after"]
+        out += corners  # a corner with no step after it: left for the checks to report
+        side = []
+        if f is not None:
+            out.append(f)
+    return out
+
+
 def normalise(raw: dict[str, Any]) -> dict[str, Any]:
-    """Validate structure and value types; add any missing cells (empty)."""
+    """Validate structure and value types; add any missing cells (empty); put the rows in the
+    order the program needs (arrange_features)."""
     try:
         data = TableData.model_validate(raw)
     except ValueError as e:
@@ -263,7 +306,7 @@ def normalise(raw: dict[str, Any]) -> dict[str, Any]:
             _check_cell(f"Feature {n} ({label}) {flabel}", kind, cell)
             cells[key] = cell.model_dump()
         out_features.append({"type": f.type, "fields": cells})
-    out: dict[str, Any] = {"header": out_header, "features": out_features}
+    out: dict[str, Any] = {"header": out_header, "features": arrange_features(out_features)}
     if data.contour is not None and (data.contour.outer or data.contour.inner):
         out["contour"] = data.contour.model_dump()
     if data.solid:

@@ -1651,3 +1651,67 @@ def test_a_cut_into_the_clamped_side_is_refused() -> None:
     assert res.text is None
     assert res.problems and all("never cut" in p for p in res.problems)
     assert "after turning the part around" in res.problems[0]
+
+
+def stud(order: str) -> dict[str, Any]:
+    """2330C12501 STUD-SPECIAL (A = Ø25±0.5, B = 36, C = 18), rows in the order given."""
+    rows = {
+        "chamfer": feat("chamfer", size=1.0, angle=45.0),
+        "od12": feat("od", diameter=12.0, length=22.0, tol_plus=0.0, tol_minus=-0.27),
+        "thread": feat("thread", size="M12", pitch=1.5, length=18.0, tol_class="6g"),
+        "fillet": feat("fillet", radius=1.0),
+        "od35": feat("od", diameter=35.0, length=14.0, tol_plus=0.8, tol_minus=-0.8),
+        "flip": feat("flip"),
+        "bore": feat("bore", diameter=25.0, depth=10.0, tol_plus=0.5, tol_minus=-0.5),
+    }
+    return {
+        "header": {
+            "material_grade": cell("EN8"),
+            "bar_diameter": cell(40.0),
+            "overall_length": cell(36.0),
+        },
+        "features": [rows[k] for k in order.split()],
+    }
+
+
+def test_rows_in_any_order_are_arranged_for_the_program() -> None:
+    """The AI listed the thread between the Ø12 step and its R1 fillet: the rows are put in the
+    order the program needs, so the program is made, and it is the same as from the right order."""
+    from app.services.feature_tables import arrange_features, normalise
+
+    ai_order = stud("chamfer od12 thread fillet od35 flip bore")
+    right = stud("chamfer od12 fillet thread od35 flip bore")
+    assert [f["type"] for f in arrange_features(ai_order["features"])] == [
+        "chamfer",
+        "od",
+        "fillet",
+        "thread",
+        "od",
+        "flip",
+        "bore",
+    ]
+    # a corner separated from its step by a thread is moved back onto the step
+    odd = stud("thread chamfer od12 fillet od35 flip bore")
+    assert [f["type"] for f in arrange_features(odd["features"])] == [
+        "thread",
+        "chamfer",
+        "od",
+        "fillet",
+        "od",
+        "flip",
+        "bore",
+    ]
+    # saving the table stores the arranged order
+    assert [f["type"] for f in normalise(ai_order)["features"]][:4] == [
+        "chamfer",
+        "od",
+        "fillet",
+        "thread",
+    ]
+    s = setup()
+    s["back"] = {"face_stock": 0.5}
+    a = gen(ai_order, s)
+    b = gen(right, s)
+    assert a.text is not None, a.problems
+    assert not any("fillet must come" in x for x in a.problems)
+    assert a.text == b.text

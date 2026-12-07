@@ -254,6 +254,7 @@ def _start_ai_read(
     d: Drawing,
     content: bytes,
     model: str | None = None,
+    variant: str | None = None,
 ) -> dict[str, Any] | None:
     """Not a known drawing: two AI agents read it into the EMPTY table, as a background job.
 
@@ -293,6 +294,7 @@ def _start_ai_read(
         "info": info,
     }
     info["model"] = model or get_settings().ai_model
+    info["variant"] = variant or None
     args = (request.app, job_id, user.id, part, d.filename, content, dict(info), model)
     # The in-browser server (GitHub Pages) runs the job as a task on its own event loop, so the
     # app keeps answering while the agents read; a normal server uses a background task.
@@ -325,10 +327,12 @@ async def _run_ai_read(
 
     try:
         reader = get_drawing_reader(model) if model else get_drawing_reader()
+        # the part number on the drawing to make (a drawing may list several), else this part's
+        make = info.get("variant") or part
         if getattr(reader, "runs_in_event_loop", False):
-            result = await reader.aread_report(content, filename, part, progress)  # type: ignore[attr-defined]
+            result = await reader.aread_report(content, filename, make, progress)  # type: ignore[attr-defined]
         else:
-            result = await run_in_threadpool(reader.read_report, content, filename, part, progress)
+            result = await run_in_threadpool(reader.read_report, content, filename, make, progress)
     except DrawingReaderError as e:
         finish("failed", f"{e} Enter the values from the drawing by hand.")
         return
@@ -400,6 +404,14 @@ def ai_read_drawing(
     model: Literal["sonnet", "opus"] | None = Query(
         None, description="Which model reads it: sonnet (everyday) or opus (more thorough)."
     ),
+    variant: str | None = Query(
+        None,
+        max_length=64,
+        description=(
+            "The part number on the drawing to make, when the drawing lists several with a "
+            "DIMENSIONS table (letters A, B, C). Default: this part's own number."
+        ),
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(uploaders),
 ) -> dict[str, Any]:
@@ -420,6 +432,7 @@ def ai_read_drawing(
         d,
         d.content,
         AI_MODELS[model] if model else None,
+        (variant or "").strip() or None,
     )
     if info is None:
         raise HTTPException(

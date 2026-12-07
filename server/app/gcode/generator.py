@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.gcode.backplot import backplot
+from app.services.feature_tables import arrange_features
 
 # ------------------------------------------------------------------ operations and settings
 
@@ -731,7 +732,8 @@ def read_geometry(
         bar = _num(h.get("bar_diameter"), "Bar diameter", p)
     length = _num(h.get("overall_length"), "Overall length", p)
 
-    feats = list(data.get("features", []))
+    # rows in the order the program needs, whatever order the table has them in
+    feats = arrange_features(list(data.get("features", [])))
     flips = [i for i, f in enumerate(feats) if f.get("type") == "flip"]
     if len(flips) > 1:
         p.append("'Turn part around' can only be used once (two clampings).")

@@ -343,3 +343,22 @@ def test_a_workspace_usage_limit_is_said_plainly() -> None:
         ClaudeDrawingReader(model="claude-sonnet-5-5", client=Limited(), tiles=False).read_report(
             PDF
         )
+
+
+def test_both_agents_are_told_which_part_number_row_to_read() -> None:
+    """A composite drawing lists several part numbers: the one to make goes to both agents."""
+    round1 = {
+        "verdict": "accept",
+        "checks": ALL_OK,
+        "corrected": extraction(),
+        "questions_for_engineer": [],
+    }
+    fake = FakeClient([extraction(), round1])
+    reader(fake).read_report(PDF, "stud.pdf", "2330C12501")
+
+    def said(call: dict[str, Any]) -> str:
+        return json.dumps(call["messages"], ensure_ascii=False)
+
+    for call in fake.calls:
+        assert "The part to make is 2330C12501" in said(call)
+        assert "from the row of THIS part number" in said(call)
