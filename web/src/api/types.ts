@@ -519,7 +519,16 @@ export interface GenPlan {
 export interface GenPreview {
   ok: boolean;
   problems: string[];
-  operations: { key: string; label: string; tool_code: string | null; rpm: number | null; summary: string }[];
+  operations: {
+    key: string;
+    label: string;
+    tool_code: string | null;
+    rpm: number | null;
+    summary: string;
+    /** The program lines that make this operation (1-based, inclusive). */
+    first_line?: number;
+    last_line?: number;
+  }[];
   text: string | null;
   validation: ProgramDetail['validation'] | null;
   toolpath: import('../components/ToolpathView').Toolpath | null;

@@ -67,6 +67,14 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .ibtn:hover{background:rgba(30,58,95,.85)}
 .note{position:absolute;left:50%;top:12px;transform:translateX(-50%);color:#fde68a;font-size:12px;padding:6px 10px;display:flex;gap:8px;align-items:center;max-width:56%}
 .note select{font-size:12px}
+.turn{position:absolute;right:12px;top:12px;width:min(320px,46%);padding:10px 12px;color:#fde68a;border-color:rgba(245,158,11,.55);font-size:12px}
+.turn h4{margin:0 0 2px;font-size:12px;letter-spacing:.04em;color:#fbbf24;display:flex;gap:6px;align-items:center}
+.turn .sub{color:#cbd5e1;font-size:11px;margin-bottom:6px}
+.turn ol{margin:0;padding-left:18px;color:#e2e8f0}
+.turn li{margin:2px 0}
+.turn .now{color:#fde68a;font-weight:600;margin-top:6px;min-height:16px}
+.turn button{margin-top:8px;width:100%;padding:8px;border:0;border-radius:8px;background:#16a34a;color:#fff;font-weight:700;font-size:13px;cursor:pointer}
+.turn button:hover{background:#15803d}
 .post{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);color:#bbf7d0;font-size:12px;padding:6px 10px;max-width:70%;text-align:center}
 .alarms{position:absolute;left:12px;bottom:12px;max-width:min(46%,420px);max-height:42%;overflow:auto;padding:8px 10px;font-size:12px;color:#fecaca;border-color:rgba(239,68,68,.45)}
 .alarms.ok{color:#bbf7d0;border-color:rgba(34,197,94,.4);padding:6px 10px}
@@ -145,6 +153,7 @@ const HTML = `
    <div class="fps glass"></div>
    <div class="note glass" hidden></div>
    <div class="post glass" hidden></div>
+   <div class="turn glass" hidden role="alert"><h4>M00 · OPERATOR: TURN THE PART AROUND</h4><div class="sub">Program stop. Spindle and coolant off, turret home.</div><ol></ol><div class="now"></div><button type="button" data-act="cycle" hidden>Cycle Start ▶</button></div>
    <div class="alarms glass" hidden></div>
    <div class="vtools"><div class="scale glass"><span></span><i></i></div><button class="ibtn fs" title="Full screen (Enter)">${ICON.full}<span>Full screen</span></button></div>
   </div>
@@ -177,6 +186,7 @@ const HTML = `
    <label class="tog"><input type="checkbox" class="cutaway" checked> Cut-away</label>
    <label class="tog"><input type="checkbox" class="paths" checked> Tool path</label>
    <label class="tog"><input type="checkbox" class="fxon" checked> Chips &amp; coolant</label>
+   <label class="tog"><input type="checkbox" class="doorOn" checked> Guard door</label>
    <label class="tog"><input type="checkbox" class="loop"> Loop</label>
    <label class="tog"><input type="checkbox" class="single"> Single block</label>
    <label class="tog"><input type="checkbox" class="optstop"> M01 stop</label>
@@ -224,6 +234,9 @@ export class CncSimulator extends HTMLElement {
   private shownTool = -1;
   private toolAnim = 1;
   private flipAnim = 1;
+  /** The operator turning the part around at an M00 stop: setup k, animation 0..1, then waiting
+   * for Cycle Start. */
+  private turn: { k: number; e: number; waiting: boolean; r: number; wait: number } | null = null;
   private spinAngle = 0;
   private fpsOn = false;
   private fpsFrames = 0;
@@ -383,6 +396,11 @@ export class CncSimulator extends HTMLElement {
 
   play() {
     if (!this.data) return;
+    if (this.turn) {
+      // Cycle Start after the operator turned the part around (not while the hands are busy)
+      if (this.turn.waiting) this.endTurn();
+      else return;
+    }
     if (this.t >= this.data.job.duration - 1e-6) this.seek(0);
     this.playing = true;
     this.updatePlayButton();
@@ -417,6 +435,7 @@ export class CncSimulator extends HTMLElement {
     this.toolAnim = 1;
     this.flipAnim = 1;
     this.scene?.flip(1);
+    this.cancelTurn();
     this.dirty = true;
     this.meshVersion = -1;
     this.kick();
@@ -508,6 +527,7 @@ export class CncSimulator extends HTMLElement {
       this.cleanups.push(() => el.removeEventListener(ev, fn));
     };
     on('[data-act="play"]', 'click', () => (this.playing ? this.pause() : this.play()));
+    on('[data-act="cycle"]', 'click', () => this.play());
     on('[data-act="restart"]', 'click', () => {
       this.seek(0);
       this.kick();
@@ -524,6 +544,11 @@ export class CncSimulator extends HTMLElement {
     });
     on('.fxon', 'change', (e) => {
       this.scene?.setEffects((e.target as HTMLInputElement).checked);
+      this.kick();
+    });
+    on('.doorOn', 'change', (e) => {
+      this.scene?.setDoorVisible((e.target as HTMLInputElement).checked);
+      this.dirty = true;
       this.kick();
     });
     on('.fs', 'click', () => this.toggleFullscreen());
@@ -846,6 +871,12 @@ export class CncSimulator extends HTMLElement {
               this.playing = false;
               break;
             }
+        // M00 turn-around: the machine stops and the operator turns the part around by hand
+        const tk = this.nextTurn(this.t, target);
+        if (tk >= 0) {
+          target = job.setups[tk].t0 + 1e-6;
+          this.startTurn(tk);
+        }
         if (target >= job.duration) {
           if (this.$<HTMLInputElement>('.loop').checked) {
             this.seek(0);
@@ -859,17 +890,37 @@ export class CncSimulator extends HTMLElement {
         if (!this.playing) this.updatePlayButton();
         this.advanceTo(target);
       }
-      // what is running now
-      const i = Math.max(0, moveAt(job.moves, job.count, this.t));
+      // what is running now (at the turn-around stop: the end of the first side, spindle off)
+      const i = this.turn
+        ? job.setups[this.turn.k - 1].lastMove
+        : Math.max(0, moveAt(job.moves, job.count, this.t));
       const o = i * STRIDE;
       const m = job.moves;
-      const f = this.fracAt(i, this.t);
+      const f = this.turn ? 1 : this.fracAt(i, this.t);
       // rapids accelerate and brake (display only; times are unchanged)
       const fe = m[o + F.type] === 0 ? f * f * (3 - 2 * f) : f;
       const z = m[o + F.z0] + (m[o + F.z1] - m[o + F.z0]) * fe;
       const x = m[o + F.x0] + (m[o + F.x1] - m[o + F.x0]) * fe;
       const setup = m[o + F.setup];
-      if (scene.showSetup(setup, grid, this.playing)) this.flipAnim = 0;
+      if (this.turn) {
+        const tn = this.turn;
+        scene.showSetup(tn.k, grid, false);
+        if (!tn.waiting) {
+          tn.e = Math.min(1, tn.e + dt / SIM_CONFIG.manualTurnAnim);
+          scene.manualTurn(tn.e, tn.r);
+          this.showTurnStep(tn.e);
+          if (tn.e >= 1) {
+            tn.waiting = true;
+            this.$('[data-act="cycle"]').hidden = false;
+            this.$('.turn .now').textContent = 'Part turned around. Press Cycle Start to run the back end.';
+          }
+          busy = true;
+        } else if (this.$<HTMLInputElement>('.loop').checked) {
+          tn.wait += dt; // a looping demo carries on by itself
+          if (tn.wait > 1.5) this.play();
+          busy = true;
+        }
+      } else if (scene.showSetup(setup, grid, this.playing)) this.flipAnim = 0;
       if (this.flipAnim < 1) {
         this.flipAnim = Math.min(1, this.flipAnim + dt / SIM_CONFIG.flipAnim);
         scene.flip(this.flipAnim);
@@ -902,6 +953,13 @@ export class CncSimulator extends HTMLElement {
       const cutting = this.removedNow > 0 && m[o + F.type] !== 0;
       const rate = dt > 0 ? this.removedNow / dt : 0;
       if (scene.effects(dt, cutting, this.playing, rate, m[o + F.coolant] === 1)) busy = true;
+      // signal tower: red on a safety alarm already reached, green in cycle, amber when stopped
+      // mid-job (pause, single block, M01, the M00 turn-around); the door is open to load and
+      // unload (before the start and after the end) and closed in cycle
+      const alarm = job.checks.some((c) => c.severity === 'error' && c.time <= this.t + 1e-6);
+      const atEnds = this.t <= 1e-6 || this.t >= job.duration - 1e-6;
+      const signal = alarm ? 'alarm' : this.playing ? 'run' : this.turn || !atEnds ? 'stop' : 'off';
+      if (scene.machineStep(dt, signal, !this.playing && atEnds && !this.turn)) busy = true;
       if (!this.playing) this.removedNow = 0;
       this.updateFinished();
       const cutaway = this.$<HTMLInputElement>('.cutaway').checked;
@@ -969,6 +1027,88 @@ export class CncSimulator extends HTMLElement {
   }
 
   /** Cut forward from the applied state to time t (jumps through snapshots when far behind). */
+  /** The next setup that starts between `from` and `to` with the part turned around. */
+  private nextTurn(from: number, to: number): number {
+    const setups = this.data?.job.setups ?? [];
+    for (let k = 1; k < setups.length; k++) {
+      const s = setups[k];
+      if (s.extra || s.orient === setups[k - 1].orient) continue;
+      if (s.t0 > from + 1e-9 && s.t0 <= to) return k;
+    }
+    return -1;
+  }
+
+  private startTurn(k: number) {
+    const job = this.data!.job;
+    this.playing = false;
+    this.updatePlayButton();
+    // the operator's instructions written at the stop in the program, else the usual ones
+    const prev = job.setups[k - 1];
+    const s = job.setups[k];
+    const a = job.moves[prev.lastMove * STRIDE + F.line];
+    const b = job.moves[s.firstMove * STRIDE + F.line];
+    const said = job.lines
+      .slice(a, Math.max(a, b - 1))
+      .map((ln) => ln.trim())
+      .filter((ln) => /^\(\s*\d\.\s/.test(ln))
+      .map((ln) => ln.replace(/^\(\s*\d\.\s*/, '').replace(/\)\s*$/, ''));
+    const steps = said.length
+      ? said
+      : [
+          'OPEN THE CHUCK, TAKE THE PART OUT',
+          'GRIP THE FINISHED FRONT END, BACK END OUT',
+          'SET Z0 ON THE FINISHED BACK FACE',
+          'CLOSE THE DOOR, PRESS CYCLE START',
+        ];
+    const ol = this.$('.turn ol');
+    ol.innerHTML = '';
+    for (const t of steps) {
+      const li = document.createElement('li');
+      // sentence case, keeping addresses as written (Z1.0, N6)
+      li.textContent = (t.charAt(0) + t.slice(1).toLowerCase()).replace(
+        /\b([a-z])(-?\d)/g,
+        (_, a: string, d: string) => a.toUpperCase() + d,
+      );
+      ol.appendChild(li);
+    }
+    this.$('[data-act="cycle"]').hidden = true;
+    this.$('.turn').hidden = false;
+    // the part's radius for the operator's grip
+    const S = SIM_CONFIG.stock;
+    let r = 4;
+    const g = this.grid;
+    if (g) for (const f of [0.25, 0.5, 0.75]) r = Math.max(r, g.outerAt((S.length - S.bar) * f));
+    this.turn = { k, e: 0, waiting: false, r, wait: 0 };
+  }
+
+  private showTurnStep(e: number) {
+    const steps: [number, string][] = [
+      [0.1, 'Opening the guard door…'],
+      [0.18, 'Operator takes hold of the part…'],
+      [0.24, 'Opening the chuck…'],
+      [0.38, 'Drawing the part out of the jaws…'],
+      [0.62, 'Turning it end for end…'],
+      [0.76, 'Putting it back, finished end in the jaws…'],
+      [0.82, 'Closing the chuck…'],
+      [0.9, 'Setting Z0 on the back face…'],
+      [1.01, 'Closing the guard door…'],
+    ];
+    this.$('.turn .now').textContent = (steps.find(([t]) => e < t) ?? steps[steps.length - 1])[1];
+  }
+
+  /** Cycle Start: the hands are gone, the back end runs. */
+  private endTurn() {
+    this.scene?.manualTurn(1, 0);
+    this.turn = null;
+    this.$('.turn').hidden = true;
+    this.dirty = true;
+  }
+
+  private cancelTurn() {
+    if (!this.turn) return;
+    this.endTurn();
+  }
+
   private advanceTo(t: number) {
     const data = this.data!;
     const job = data.job;

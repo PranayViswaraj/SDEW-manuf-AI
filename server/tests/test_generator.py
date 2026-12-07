@@ -74,7 +74,7 @@ TOOLS = [
 
 def setup() -> dict[str, dict[str, Any]]:
     return {
-        "general": {"clearance": 2.0, "spindle_direction": "M4", "part_off": "yes"},
+        "general": {"clearance": 2.0, "spindle_direction": "M4", "part_off": "yes", "grip": 10.0},
         "drill": {"tool_code": "T0101", "rpm": 800, "feed": 0.05, "peck": 5.0, "retract": 1.0},
         "rough": {
             "tool_code": "T0202",
@@ -640,7 +640,7 @@ def test_3773480m01_generates_with_no_questions_on_a_real_machine(
     assert "O0001" not in text  # no stored program is used
     assert "G1X44.4Z-2.0" in text  # drawing OD 44.45 0/-0.1, cut at its middle 44.40
     first, second = text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
-    assert "SEARCH N6" in first and first.rstrip().endswith("M30")
+    assert "SEARCH N6" in first and first.rstrip().endswith("M00(TURN PART AROUND)")
     # back end: 2 x 15 deg chamfers on OD and bore, one finishing pass each
     back = "\n".join(nof(second))
     assert "G1X44.4Z-2.0\nG1Z-4.0" in back and "G1X34.87Z-2.0\nG1Z-5.0" in back
@@ -779,7 +779,7 @@ def test_second_clamping_matches_the_drawing(
     # the operator restarts at the second clamping's first block by sequence search
     n = first.split("SEARCH N")[1].split(")")[0]
     assert lines[1].startswith(f"N{n}(")
-    assert first.rstrip().endswith("M30") and second.rstrip().endswith("%")
+    assert first.rstrip().endswith("M00(TURN PART AROUND)") and second.rstrip().endswith("%")
     plot = backplot(r["text"])
     assert {s.op for s in plot.segments} == {1, 2}  # drawn as two operations
 
@@ -1566,3 +1566,88 @@ def test_1816c01001_flange_edge_gets_its_chamfer(
     assert r["ok"], r["problems"]
     second = r["text"].split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")[1]
     assert "N500G0X30.4\nG1Z0.0F0.15\nG1X30.9Z-0.25F0.1\nG1Z-7.1F0.15\n" in second
+
+
+def test_the_operator_is_told_to_turn_the_part_around() -> None:
+    """Second clamping: the machine stops (M00) with the spindle and coolant off and the turret
+    home, and the comments at the stop tell the operator what to do. The back end's first block
+    can still be found by sequence search."""
+    res = gen(boss_suction_pipe(), face_groove_setup(), tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    first, second = res.text.split("(2ND OPN - PART TURNED AROUND, Z0 = FINISHED BACK FACE)")
+    stop = first.rstrip().splitlines()[-8:]
+    assert stop[:2] == ["M09", "G28U0W0M05"]
+    assert stop[2] == "(OPERATOR - TURN THE PART AROUND)"
+    assert stop[-1] == "M00(TURN PART AROUND)"
+    assert "(3. TOUCH OFF THE BACK FACE AS Z" in "\n".join(stop)
+    assert "M30" not in first  # one program: the second side runs on Cycle Start
+    assert res.text.count("M30") == 1 and res.text.rstrip().endswith("M30\n%")
+    n = re.search(r"SEARCH N(\d+)\)", first)
+    assert n and second.lstrip().startswith(f"N{n.group(1)}(")
+    turn = [o for o in res.operations if o["key"] == "turn"]
+    assert len(turn) == 1 and "M00" in turn[0]["summary"]
+    # the turn-around stop re-clamps the part: the tool path starts a new operation there
+    plot = backplot(res.text)
+    assert len({s.op for s in plot.segments}) == 2
+
+
+def test_each_operation_has_its_program_lines() -> None:
+    """Step by step: every operation lists exactly the lines that make it, in order and without
+    gaps, from the first tool to the end of the last operation."""
+    res = gen(boss_suction_pipe(), face_groove_setup(), tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    lines = res.text.splitlines()
+    ops = res.operations
+    assert lines[ops[0]["first_line"] - 1].startswith("N1(")
+    for a, b in zip(ops, ops[1:], strict=False):
+        assert b["first_line"] == a["last_line"] + 1
+    for o in ops:
+        body = lines[o["first_line"] - 1 : o["last_line"]]
+        if o["key"] == "turn":
+            assert body[0] == "(OPERATOR - TURN THE PART AROUND)"
+            assert "M00(TURN PART AROUND)" in body
+            continue
+        # one tool block: from its N block to just before the next one, with nothing else in it
+        assert re.fullmatch(r"N\d+\(.*\)", body[0]) and o["tool_code"] in body, o
+        assert not any(re.match(r"N\d+\(", ln) for ln in body[1:]), o
+        text = "\n".join(body)
+        # a profile N..-N.. named in the summary is roughed (G71) / finished (G70) in this step
+        prof = re.search(r"N(\d+)-N(\d+)", o["summary"])
+        if prof and o["key"] in ("rough", "finish", "bore"):
+            assert f"P{prof[1]}Q{prof[2]}" in text, o
+        if o["key"] == "finish":
+            assert "G71" not in text
+    assert lines[ops[-1]["last_line"] :] == ["M30", "%"]  # the last tool ends with M09, M05
+
+
+def test_the_clamped_side_is_never_cut() -> None:
+    """No tool working on the outside ever goes into what the chuck holds: after turning the
+    part around, the grip length on the finished front end (no face cut, no turning there); in
+    the first clamping, the bar behind the part-off blade."""
+    s = face_groove_setup()
+    res = gen(boss_suction_pipe(), s, tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert res.text is not None, res.problems
+    length, back_stock = 67.0, 0.5  # the test part's overall length, the back-face stock
+    # drills and boring bars work inside the hole
+    inside = {int(s[k]["tool_code"][1:3]) for k in ("drill", "bore") if k in s}
+    for seg in backplot(res.text).segments:
+        if seg.tool is None or seg.tool in inside:
+            continue
+        z = min(p[0] for p in seg.points)
+        if seg.op == 2:
+            assert z >= -(length - 10.0) - 1e-6, (seg.line, z)  # 10 mm grip on the front end
+        else:
+            assert z >= -(length + back_stock) - 3.0 - 1e-6, (seg.line, z)  # behind the blade
+    # the bar sticks out far enough for the blade to clear the jaws: 1 + 67 + 0.5 + 3 + 2
+    assert "(BAR OUT OF THE JAWS AT LEAST 73.5 MM)" in res.text
+
+
+def test_a_cut_into_the_clamped_side_is_refused() -> None:
+    """With the jaws holding 66 of the 67 mm, the face groove in the back face (2.855 deep) would
+    cut the clamped side: no program, and the problem says which line and why."""
+    s = face_groove_setup()
+    s["general"] = {**s["general"], "grip": 66.0}
+    res = gen(boss_suction_pipe(), s, tools=[*TOOLS, FACE_GROOVE_TOOL])
+    assert res.text is None
+    assert res.problems and all("never cut" in p for p in res.problems)
+    assert "after turning the part around" in res.problems[0]

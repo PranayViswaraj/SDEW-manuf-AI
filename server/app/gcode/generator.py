@@ -37,6 +37,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from app.gcode.backplot import backplot
+
 # ------------------------------------------------------------------ operations and settings
 
 
@@ -83,6 +85,13 @@ OPS: tuple[OpSpec, ...] = (
                 "choice",
                 ("yes", "no"),
                 hint="Bar stock: yes. Cut blanks: no.",
+            ),
+            Param(
+                "grip",
+                "Grip length in the chuck jaws",
+                "mm",
+                hint="How much of the part the jaws hold (the blank's back end, or the finished "
+                "front end after turning it around). The clamped side is never cut there.",
             ),
         ),
     ),
@@ -1312,9 +1321,14 @@ def generate(
     bar_txt = f"BAR D{fmt(geo.bar)}" if geo.start_x is None else "BAR SIZE NOT ENTERED"
     w.raw(f"(MATERIAL {_comment(geo.material)} {bar_txt} PART L{fmt(geo.length)})")
     w.raw("(Z0 = FINISHED FRONT FACE. CHECK TOOL OFFSETS BEFORE RUNNING)")
+    if part_off:
+        # the jaws must be clear of the part-off blade: never cut the clamped side
+        out = float(vals["rough"]["face_stock"]) + geo.length + back_stock
+        out += float(vals["part"]["width"]) + c
+        w.raw(f"(BAR OUT OF THE JAWS AT LEAST {fmt(out)} MM)")
     header_end = len(w.lines)
 
-    ops: list[dict[str, Any]] = []
+    ops = _OpLog(w)
 
     if geo.drill:
         d = vals["drill"]
@@ -1423,19 +1437,100 @@ def generate(
             )
         )
 
-    w.program_end()
     if geo.back:
+        # The machine stops (M00) and the comments tell the operator to turn the part around;
+        # Cycle Start then runs the second side. Its first N block can still be found by
+        # sequence search, to run only the second side (a batch of first sides done before).
+        w.turn_around(part_off=bool(part_off), stock=back_stock, grip=float(g["grip"]))
+        ops.append(
+            {
+                "key": "turn",
+                "label": "Turn the part around (operator)",
+                "tool_code": None,
+                "rpm": None,
+                "summary": (
+                    "Program stop M00: "
+                    + ("take the parted part, remove the bar, " if part_off else "")
+                    + f"grip {fmt(float(g['grip']))} mm of the finished front end with the back "
+                    "end out (nothing is cut there), touch off the back face as "
+                    f"Z{fmt(back_stock)}, then Cycle Start"
+                ),
+            }
+        )
         start_n = w.n + 1
-        w.lines.insert(header_end, "(1ST OPN)")
-        w.lines.insert(
+        w.insert(header_end, "(1ST OPN)")
+        w.insert(
             header_end,
-            f"(AFTER M30: TURN THE PART AROUND, SET Z0 ON THE FINISHED BACK FACE, SEARCH "
-            f"N{start_n})",
+            f"(AT THE M00 STOP TURN THE PART AROUND. BACK END ONLY - SEARCH N{start_n})",
         )
         _second_clamping(w, geo, vals, xs, c, back_stock, ops)
-        w.program_end()
+    w.program_end()
     w.raw("%")
-    return Result(w.text(), [], ops, list(geo.notes))
+    text = w.text()
+    # Last check of the finished program, move by move: the side held in the chuck is never cut.
+    clamped = _clamped_side_cuts(text, geo, vals, back_stock, bool(part_off))
+    if clamped:
+        return Result(None, clamped, [])
+    return Result(text, [], ops.with_lines(), list(geo.notes))
+
+
+INSIDE_OPS = ("drill", "bore", "id_groove")  # tools that work inside the hole, not on the OD
+
+
+def _clamped_side_cuts(
+    text: str,
+    geo: Geometry,
+    vals: dict[str, dict[str, Any]],
+    back_stock: float,
+    part_off: bool,
+) -> list[str]:
+    """Never cut the clamped side. Every move of a tool that works on the outside (turning,
+    facing, grooving, threading, parting) must stay out of what the chuck holds:
+
+    - first clamping, from bar: the bar behind the part-off (the part-off blade's far edge);
+    - first clamping, cut blank: the grip length at the blank's back end;
+    - after turning the part around: the grip length on the finished front end (so no face
+      cut and no turning of the clamped side, ever).
+
+    Drills and boring bars work inside the hole, inside the jaws' grip, and are not limited."""
+    grip = float(vals["general"]["grip"])
+    length = geo.length
+    inside = {
+        int(v["tool"].tool_code[1:3])
+        for key in INSIDE_OPS
+        if key in vals and vals[key].get("tool") is not None
+        for v in [vals[key]]
+        if v["tool"].tool_code[1:3].isdigit()
+    }
+    if part_off:
+        # the blade's far (chuck-side) edge, whichever edge its Z offset is set on
+        first_limit = -(length + back_stock) - vals["part"]["width"]
+        first_what = "the bar held in the chuck, behind the part-off"
+    else:
+        first_limit = -(length + back_stock - grip)
+        first_what = f"the {fmt(grip)} mm of the blank the jaws hold"
+    limits = {1: (first_limit, first_what)}
+    if geo.back:
+        limits[2] = (
+            -(length - grip),
+            f"the {fmt(grip)} mm of the finished front end the jaws hold after turning it around",
+        )
+    out: list[str] = []
+    for seg in backplot(text).segments:
+        lim = limits.get(seg.op)
+        if lim is None or seg.tool is None or seg.tool in inside:
+            continue
+        z = min(p[0] for p in seg.points)
+        if z < lim[0] - 1e-6:
+            side = "first clamping" if seg.op == 1 else "after turning the part around"
+            msg = (
+                f"Line {seg.line}: T{seg.tool:02d} goes to Z{fmt(z)} ({side}), into {lim[1]} "
+                f"(beyond Z{fmt(lim[0])}). The clamped side is never cut: shorten the feature "
+                "there, turn it in the other clamping, or change the grip length."
+            )
+            if msg not in out:
+                out.append(msg)
+    return out[:10]
 
 
 def _second_clamping(
@@ -1968,12 +2063,41 @@ def _profile(
 APPROACH_Z = 10.0  # every tool comes in at this Z before going to the clearance
 
 
+class _OpLog(list[dict[str, Any]]):
+    """The operations, each marked with the program line where its tool block starts (or the
+    operator's stop), so the screen can show the program step by step: every operation with
+    exactly the lines that make it, up to where the next one starts."""
+
+    def __init__(self, w: "_Writer") -> None:
+        super().__init__()
+        self.w = w
+        w.oplog = self
+
+    def append(self, op: dict[str, Any]) -> None:
+        start = self.w.marks[-1] if self.w.marks else len(self.w.lines)
+        super().append({**op, "_start": start})
+
+    def with_lines(self) -> list[dict[str, Any]]:
+        """The operations with first_line / last_line (1-based, in the final text). The header
+        and the program end (M30, %) belong to no operation."""
+        out = []
+        for k, op in enumerate(self):
+            end = self[k + 1]["_start"] if k + 1 < len(self) else len(self.w.lines) - 2
+            out.append(
+                {key: v for key, v in op.items() if key != "_start"}
+                | {"first_line": op["_start"] + 1, "last_line": max(op["_start"] + 1, end)}
+            )
+        return out
+
+
 class _Writer:
     def __init__(self, clearance: float, spindle: str) -> None:
         self.lines: list[str] = []
         self.n = 0
         self.c = clearance
         self.spindle = spindle
+        self.oplog: list[dict[str, Any]] = []  # the operations, marked where each one starts
+        self.marks: list[int] = []  # where each tool block (or operator stop) starts
 
     def raw(self, line: str) -> None:
         self.lines.append(line)
@@ -1982,6 +2106,7 @@ class _Writer:
         """Tool change at home, then in to the start X at APPROACH_Z and only then to the
         clearance in Z (G0X..Z10.0 / Z2.0, as every proven program)."""
         self.n += 1
+        self.marks.append(len(self.lines))
         label = _comment(tool.description) or tool.tool_type.upper().replace("_", " ")
         self.raw(f"N{self.n}({label})")
         self.raw("G28U0W0")
@@ -1998,13 +2123,41 @@ class _Writer:
         self.raw("G28U0W0")
         self.raw("M01")
 
-    def program_end(self) -> None:
-        """Coolant off, home with the spindle stopping, end (M09 / G28U0W0M05 / M30)."""
+    def insert(self, index: int, line: str) -> None:
+        """Insert a line before `index` (the header); the operations' line marks move with it."""
+        self.lines.insert(index, line)
+        for op in self.oplog:
+            if op["_start"] >= index:
+                op["_start"] += 1
+        self.marks = [m + 1 if m >= index else m for m in self.marks]
+
+    def _stop(self) -> None:
+        """Coolant off, home with the spindle stopping (M09 / G28U0W0M05)."""
         if self.lines[-2:] == ["G28U0W0", "M01"]:
             del self.lines[-2:]
         self.raw("M09")
         self.raw("G28U0W0M05")
+
+    def program_end(self) -> None:
+        """Coolant off, home with the spindle stopping, end (M09 / G28U0W0M05 / M30)."""
+        self._stop()
         self.raw("M30")
+
+    def turn_around(self, *, part_off: bool, stock: float, grip: float) -> None:
+        """Program stop for the operator to turn the part around (second clamping). The spindle
+        and coolant are off and the turret is home; the comments are the instructions shown on
+        the control's program screen at the stop."""
+        self._stop()
+        self.marks.append(len(self.lines))
+        self.raw("(OPERATOR - TURN THE PART AROUND)")
+        if part_off:
+            self.raw("(1. TAKE THE PARTED PART, REMOVE THE BAR)")
+        else:
+            self.raw("(1. OPEN THE CHUCK, TAKE THE PART OUT)")
+        self.raw(f"(2. GRIP {fmt(grip)} MM OF THE FINISHED FRONT END, BACK END OUT)")
+        self.raw(f"(3. TOUCH OFF THE BACK FACE AS Z{fmt(stock)})")
+        self.raw("(4. CLOSE THE DOOR, PRESS CYCLE START)")
+        self.raw("M00(TURN PART AROUND)")
 
     def text(self) -> str:
         return "\n".join(self.lines) + "\n"

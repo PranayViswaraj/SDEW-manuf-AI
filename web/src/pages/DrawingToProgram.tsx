@@ -37,6 +37,7 @@ import AiReadPanel from '../components/AiReadPanel';
 import BrowserAiKey from '../components/BrowserAiKey';
 import { browserServerMode } from '../browser-server/install';
 import GeneratingCode from '../components/GeneratingCode';
+import StepByStepCode from '../components/StepByStepCode';
 import { useA11y } from '../a11y/A11yContext';
 import { useToast } from '../components/Toast';
 import UsbDownload from '../components/UsbDownload';
@@ -2171,37 +2172,7 @@ export default function DrawingToProgram() {
                         </ul>
                       </Notice>
                     )}
-                    <ol className="space-y-1.5" aria-label="Operations">
-                      {preview.operations.map((o, k) => {
-                        const second = o.summary.startsWith('2nd side');
-                        return (
-                          <motion.li
-                            key={k}
-                            initial={{ opacity: 0, x: -8 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: k * 0.04, duration: 0.25 }}
-                            className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-2 text-sm ${
-                              second ? 'border-amber-200 bg-amber-50/60' : 'border-slate-200 bg-white'
-                            }`}
-                          >
-                            <span
-                              className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold ${
-                                second ? 'bg-amber-500 text-white' : 'bg-brand-600 text-white'
-                              }`}
-                              aria-hidden="true"
-                            >
-                              {k + 1}
-                            </span>
-                            <span className="font-medium">{o.label}</span>
-                            {o.tool_code && <span className="badge-gray font-mono">{o.tool_code}</span>}
-                            {o.rpm && <span className="badge-blue">{o.rpm} rpm</span>}
-                            <span className="basis-full pl-7 text-xs text-slate-600 sm:basis-auto sm:pl-0">
-                              · {o.summary}
-                            </span>
-                          </motion.li>
-                        );
-                      })}
-                    </ol>
+                    <StepByStepCode operations={preview.operations} text={preview.text ?? ''} />
                     {v && (
                       <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
                         <span className={v.ok ? 'text-emerald-800' : 'text-rose-800'}>

@@ -171,10 +171,17 @@ interface State {
 
 type ToolLookup = (n: number) => SimTool | undefined;
 
-/** True when a block ends a program section (M30 / M02, or M99 without a jump target). */
+/** M00 where the operator turns the part around (the generator writes M00(TURN PART AROUND)):
+ * the part is re-clamped there, as at an M30 between two operations. */
+export function isTurnStop(b: Block): boolean {
+  return mCodes(b).includes(0) && /TURN/i.test(b.comment ?? '');
+}
+
+/** True when a block ends a program section (M30 / M02, an M00 turn-around stop, or M99
+ * without a jump target). */
 function endsSection(b: Block): boolean {
   const ms = mCodes(b);
-  return ms.includes(30) || ms.includes(2) || (ms.includes(99) && !has(b, 'P'));
+  return ms.includes(30) || ms.includes(2) || isTurnStop(b) || (ms.includes(99) && !has(b, 'P'));
 }
 
 export interface Section {

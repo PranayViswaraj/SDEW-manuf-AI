@@ -248,6 +248,7 @@ STANDARD_VALUES: dict[tuple[str, str], Any] = {
     ("general", "clearance"): 2.0,
     ("general", "spindle_direction"): "M4",
     ("general", "part_off"): "yes",
+    ("general", "grip"): 10.0,
     ("drill", "rpm"): 600,
     ("drill", "feed"): 0.08,
     ("drill", "peck"): 3.0,

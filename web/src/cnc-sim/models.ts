@@ -33,7 +33,10 @@ export type MatName =
   | 'stainless'
   | 'tray'
   | 'hose'
-  | 'lamp';
+  | 'lamp'
+  | 'glove'
+  | 'gloveCuff'
+  | 'sleeve';
 
 export class Materials {
   private cache = new Map<MatName, THREE.Material>();
@@ -75,6 +78,9 @@ export class Materials {
       hose: () => std({ color: '#2a6fd6', metalness: 0.15, roughness: 0.45 }),
       lamp: () =>
         new THREE.MeshStandardMaterial({ color: '#fff7e6', emissive: '#fff1d0', emissiveIntensity: 2.2 }),
+      glove: () => std({ color: '#e8a33a', metalness: 0, roughness: 0.9 }), // nitrile-coated work glove
+      gloveCuff: () => std({ color: '#3f4a57', metalness: 0, roughness: 1 }), // knit cuff
+      sleeve: () => std({ color: '#1e3a5f', metalness: 0, roughness: 0.9 }), // overall sleeve
     }[name]();
     this.cache.set(name, m);
     return m;
@@ -233,6 +239,178 @@ export class Chuck {
         c.position.y = base + r + 15;
       }
     }
+  }
+}
+
+// ---------------------------------------------------------------------------- operator's hand
+
+/** A finger (or thumb) curled round the part's axis (three X): an arc of a rounded tube at
+ * radius `ring` from the axis, from angle `from` to `to` (deg, 0 = towards the operator +Z,
+ * 90 = straight up), with a rounded tip. */
+function curledFinger(glove: THREE.Material, ring: number, tube: number, from: number, to: number) {
+  const g = new THREE.Group();
+  const arc = (Math.abs(to - from) * Math.PI) / 180;
+  const geo = new THREE.TorusGeometry(ring, tube, 10, 28, arc);
+  geo.rotateY(-Math.PI / 2); // XY plane -> ZY plane: torus angle 0 = +Z, growing towards +Y
+  const m = new THREE.Mesh(geo, glove);
+  // turn the arc so it runs from `from` to `to`
+  const lo = Math.min(from, to);
+  m.rotation.x = (-lo * Math.PI) / 180;
+  g.add(m);
+  for (const end of [from, to]) {
+    const a = (end * Math.PI) / 180;
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(tube, 12, 10), glove);
+    tip.position.set(0, ring * Math.sin(a), ring * Math.cos(a));
+    g.add(tip);
+  }
+  return g;
+}
+
+/** The operator's gloved hand at real size, gripping a round part of radius r from above: the
+ * palm on top, four fingers curled down the operator's side, the thumb down the far side.
+ * Origin on the part axis, at the middle of the grip; `scale` narrows the hand for short parts.
+ * The forearm is separate (buildForearm): the wrist turns, the arm stays. */
+export function buildHand(mat: Materials, r: number, scale = 1): THREE.Group {
+  const g = new THREE.Group();
+  const glove = mat.get('glove');
+  const R = Math.max(r, 5);
+  const tube = 8.2 * Math.min(1, 0.35 + scale * 0.65);
+  const ring = R + tube + 0.4;
+  // palm: a broad rounded pad lying on top of the part
+  const palmGeo = new THREE.CapsuleGeometry(10, 60 * scale, 6, 16);
+  palmGeo.rotateZ(Math.PI / 2); // along X
+  palmGeo.scale(1, 1, 2.6);
+  const palm = new THREE.Mesh(palmGeo, glove);
+  palm.position.set(0, R + 10, 0);
+  g.add(palm);
+  // four fingers over the top and down the operator's side; little and index a bit shorter
+  const step = 18.5 * scale;
+  [-1.5, -0.5, 0.5, 1.5].forEach((k) => {
+    const outer = Math.abs(k) > 1;
+    const f = curledFinger(glove, ring, tube * (outer ? 0.9 : 1), 85, outer ? -20 : -38);
+    f.position.x = k * step;
+    g.add(f);
+  });
+  // thumb down the far side
+  const thumb = curledFinger(glove, ring + 1, tube * 1.12, 100, 205);
+  thumb.position.x = -1.2 * step;
+  g.add(thumb);
+  // back of the hand: a low hump over the palm towards the wrist
+  const back = new THREE.Mesh(new THREE.SphereGeometry(24, 18, 12), glove);
+  back.scale.set(1.6 * scale, 0.55, 1.15);
+  back.position.set(0, R + 22, 6);
+  g.add(back);
+  shadows(g);
+  return g;
+}
+
+/** Knit glove cuff and forearm in a work-wear sleeve, from the wrist (origin) up and out towards
+ * the operator. */
+export function buildForearm(mat: Materials): THREE.Group {
+  const g = new THREE.Group();
+  const dir = new THREE.Vector3(0, 0.6, 0.8).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  const cuff = mesh(new THREE.CylinderGeometry(31, 29, 46, 26), mat.get('gloveCuff'));
+  cuff.quaternion.copy(q);
+  cuff.position.copy(dir.clone().multiplyScalar(18));
+  const arm = mesh(new THREE.CylinderGeometry(42, 33, 300, 26), mat.get('sleeve'));
+  arm.quaternion.copy(q);
+  arm.position.copy(dir.clone().multiplyScalar(190));
+  g.add(cuff, arm);
+  shadows(g);
+  return g;
+}
+
+// ---------------------------------------------------------------------------- guard door
+
+/** Sliding guard door on the operator's side: steel frame, tinted polycarbonate window and a
+ * grab handle. open(0..1) slides it to the left, clear of the work area. */
+export class Door {
+  readonly group = new THREE.Group();
+  private x0 = 30;
+  static readonly W = 330;
+
+  constructor(mat: Materials) {
+    const W = Door.W;
+    const H = 300;
+    const frame = mat.get('paintDark');
+    const bar = (w: number, h: number, x: number, y: number) =>
+      this.group.add(mesh(box(w, h, 8), frame, x, y, 0));
+    bar(W, 14, 0, H / 2); // top
+    bar(W, 22, 0, -H / 2); // bottom
+    bar(14, H, -W / 2, 0); // left
+    bar(14, H, W / 2, 0); // right
+    const glass = new THREE.Mesh(
+      new THREE.PlaneGeometry(W - 14, H - 18),
+      new THREE.MeshStandardMaterial({
+        color: '#a9c7d6',
+        transparent: true,
+        opacity: 0.1,
+        roughness: 0.05,
+        metalness: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    glass.position.set(0, 4, 0);
+    glass.renderOrder = 8;
+    this.group.add(glass);
+    // grab handle on the right edge
+    const handle = new THREE.CylinderGeometry(3, 3, 120, 14);
+    this.group.add(mesh(handle, mat.get('stainless'), W / 2 - 24, 0, 16));
+    for (const y of [-55, 55]) this.group.add(mesh(box(6, 6, 14), mat.get('stainless'), W / 2 - 24, y, 8));
+    this.group.position.set(this.x0, 0, 168);
+    shadows(this.group, false, false);
+  }
+
+  open(e: number) {
+    this.group.position.x = this.x0 - (Door.W - 20) * Math.min(1, Math.max(0, e));
+  }
+}
+
+// ---------------------------------------------------------------------------- signal tower
+
+export type Signal = 'run' | 'stop' | 'alarm' | 'off';
+
+/** Three-tier signal tower on the enclosure (red alarm, amber stop / operator call, green
+ * running), as on every production lathe. */
+export class StackLight {
+  readonly group = new THREE.Group();
+  private lamps: THREE.MeshStandardMaterial[] = [];
+  private state: Signal = 'off';
+  private blink = 0;
+
+  constructor(mat: Materials) {
+    this.group.add(mesh(new THREE.CylinderGeometry(3, 3, 40, 12), mat.get('stainless'), 0, -20, 0));
+    this.group.add(mesh(new THREE.CylinderGeometry(9, 9, 6, 20), mat.get('black'), 0, 2, 0));
+    ['#ef4444', '#f59e0b', '#22c55e'].forEach((c, k) => {
+      const m = new THREE.MeshStandardMaterial({
+        color: c,
+        emissive: c,
+        emissiveIntensity: 0,
+        transparent: true,
+        opacity: 0.85,
+        roughness: 0.3,
+      });
+      this.lamps.push(m);
+      this.group.add(mesh(new THREE.CylinderGeometry(8.5, 8.5, 15, 20), m, 0, 50 - k * 16, 0));
+    });
+    this.group.add(mesh(new THREE.CylinderGeometry(9, 9, 4, 20), mat.get('black'), 0, 60, 0));
+  }
+
+  set(s: Signal) {
+    this.state = s;
+  }
+
+  /** Lamp brightness for this frame; returns true while a lamp blinks (needs redraws). */
+  step(dt: number): boolean {
+    this.blink = (this.blink + dt) % 1;
+    const on = this.blink < 0.6;
+    const [red, amber, green] = this.lamps;
+    red.emissiveIntensity = this.state === 'alarm' && on ? 2.4 : 0.05;
+    amber.emissiveIntensity = this.state === 'stop' ? (on ? 2.2 : 0.3) : 0.05;
+    green.emissiveIntensity = this.state === 'run' ? 2 : 0.05;
+    return this.state === 'alarm' || this.state === 'stop';
   }
 }
 

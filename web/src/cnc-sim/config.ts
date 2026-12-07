@@ -19,6 +19,8 @@ export const SIM_CONFIG = {
   /** Tool change and part flip animations: real seconds, at any speed. */
   toolChangeAnim: 0.4,
   flipAnim: 0.4,
+  /** The operator turning the part around by hand at the M00 stop (real seconds). */
+  manualTurnAnim: 8,
   /** "Max" speed plays the whole job in about this many seconds. */
   maxSpeedSeconds: 3,
   /** Visual spindle spin cap (rev/s). */

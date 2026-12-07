@@ -14,7 +14,20 @@ import { farEndZ, toPart, type Grid } from './grid';
 import { F, MOVE_TYPE, STRIDE, type Job, type JobSetup } from './job';
 import { PartMeshBuilder } from './mesh';
 import { Effects } from './effects';
-import { Chuck, Materials, Turret, buildHeadstock, buildMachine, shadows } from './models';
+import {
+  Chuck,
+  Door,
+  Materials,
+  StackLight,
+  Turret,
+  type Signal,
+  buildForearm,
+  buildHand,
+  buildHeadstock,
+  buildMachine,
+  disposeGroup,
+  shadows,
+} from './models';
 import { setUnknownDrill } from './tools';
 import { labelTexture, turnedTexture } from './textures';
 
@@ -67,6 +80,14 @@ export class CncScene {
   private partPlace = new THREE.Group();
   private partSpin = new THREE.Group();
   private pivot = new THREE.Group();
+  private hands = new THREE.Group(); // the operator's hand, only while turning the part around
+  private forearm: THREE.Group | null = null; // the arm stays; the wrist turns with the part
+  private door: Door;
+  private tower: StackLight;
+  private doorPos = 1; // 0 closed .. 1 open
+  private doorTarget = 1;
+  private turning = false;
+  private gripR = 4;
   // paths
   private ghost = new THREE.LineSegments();
   private feeds = new THREE.LineSegments();
@@ -125,6 +146,12 @@ export class CncScene {
     this.spindle.add(buildHeadstock(this.mats), this.chuck.group);
     this.turret = new Turret(this.mats);
     this.scene.add(this.machine, this.spindle, this.turret.group, this.fx.group);
+    // guard door on the operator's side and the signal tower on the roof
+    this.door = new Door(this.mats);
+    this.door.open(this.doorPos);
+    this.tower = new StackLight(this.mats);
+    this.tower.group.position.set(-250, 224, 110);
+    this.scene.add(this.door.group, this.tower.group);
 
     // part
     this.builder = new PartMeshBuilder(REAL_COLOURS);
@@ -462,9 +489,11 @@ export class CncScene {
     // the jaws close on material: on the bar, or on the part's far end when it is short
     const gripZ = Math.max(s.chuckZ - 14, farEndZ(s) + 2);
     const p = toPart(s, gripZ);
-    this.chuck.grip(Math.max(4, grid.outerAt(p)));
+    this.gripR = Math.max(4, grid.outerAt(p));
+    this.chuck.grip(this.gripR);
   }
 
+  /** Turn the part end for end about the vertical, e = 0 (as before) .. 1 (as now). */
   flip(e: number) {
     const mid = S.faceStockFront - (S.length - S.bar) / 2;
     this.pivot.position.x = mid;
@@ -475,6 +504,102 @@ export class CncScene {
       this.pivot.position.x = 0;
       this.partSpin.position.x = 0;
     }
+  }
+
+  /**
+   * The operator turns the part around by hand (M00 stop), e = 0..1 over the whole sequence:
+   * gloved hands come in and hold the part, the jaws open, the part is pulled out of the chuck
+   * towards the operator, turned end for end, pushed back in, the jaws close and the hands go.
+   * Call after showSetup(new setup): the part is drawn in its new place and starts the turn half
+   * a revolution back (= how it was clamped before). e >= 1 puts everything back as normal.
+   */
+  manualTurn(e: number, partRadius: number) {
+    const ph = (a: number, b: number) => {
+      const u = Math.min(1, Math.max(0, (e - a) / (b - a)));
+      return u * u * (3 - 2 * u);
+    };
+    // the operator opens the guard door first and closes it again before Cycle Start
+    this.turning = e < 1;
+    this.doorPos = this.doorTarget = ph(0, 0.1) * (1 - ph(0.9, 1));
+    this.door.open(this.doorPos);
+    if (e >= 1) {
+      this.flip(1);
+      this.pivot.rotation.z = 0;
+      this.pivot.position.z = 0;
+      this.pivot.position.y = 0;
+      this.chuck.grip(this.gripR);
+      this.hands.visible = false;
+      if (this.forearm) this.forearm.visible = false;
+      return;
+    }
+    const partLen = S.length - S.bar;
+    if (!this.hands.children.length || this.hands.userData.r !== partRadius) {
+      for (const h of [...this.hands.children]) {
+        this.hands.remove(h);
+        disposeGroup(h);
+      }
+      this.hands.add(buildHand(this.mats, partRadius, Math.min(1, Math.max(0.55, partLen / 95))));
+      this.hands.userData.r = partRadius;
+      this.pivot.add(this.hands);
+      this.forearm = buildForearm(this.mats);
+      this.scene.add(this.forearm);
+    }
+    // the hand reaches in from above the operator's side through the open door (0.08-0.18),
+    // grips, and leaves again (0.82-0.9)
+    const handIn = ph(0.08, 0.18) * (1 - ph(0.82, 0.9));
+    this.hands.visible = handIn > 0.02;
+    // jaws open while the part is out
+    const open = ph(0.18, 0.24) * (1 - ph(0.76, 0.82));
+    this.chuck.grip(this.gripR + 14 * open);
+    // drawn straight out of the jaws along the axis, lifted towards the operator, swung end for
+    // end about the vertical (the wrist turns), and put back the same way
+    const out = ph(0.24, 0.38) * (1 - ph(0.62, 0.76));
+    const turn = ph(0.38, 0.62);
+    const axial = Math.min(1, out * 1.6);
+    const away = Math.max(0, out * 1.6 - 0.6) / 1;
+    const mid = S.faceStockFront - partLen / 2;
+    this.partSpin.position.x = -mid;
+    this.pivot.position.x = mid + 80 * axial;
+    this.pivot.position.z = 70 * away;
+    this.pivot.position.y = 14 * away + 8 * Math.sin(Math.PI * turn);
+    this.pivot.rotation.z = 0;
+    this.pivot.rotation.y = Math.PI * (1 - turn);
+    // the hand comes from up and out (operator side): in the pivot's frame, which is turned
+    // half a revolution before the swing, "out" is -Z then +Z
+    const reach = 1 - handIn;
+    const side = turn < 0.5 ? -1 : 1;
+    this.hands.position.set(0, 120 * reach, side * 170 * reach);
+    // the forearm follows the wrist (top of the hand) but does not turn
+    if (this.forearm) {
+      this.forearm.visible = handIn > 0.02;
+      this.forearm.position.set(
+        this.pivot.position.x,
+        this.pivot.position.y + partRadius + 30 + 120 * reach,
+        this.pivot.position.z + 170 * reach,
+      );
+    }
+  }
+
+  /** Guard door and signal tower for this frame. Returns true while something moves/blinks. */
+  machineStep(dt: number, signal: Signal, doorOpen: boolean): boolean {
+    this.tower.set(signal);
+    let busy = this.tower.step(dt);
+    if (!this.turning) {
+      this.doorTarget = doorOpen ? 1 : 0;
+      const d = this.doorTarget - this.doorPos;
+      if (Math.abs(d) > 1e-3) {
+        this.doorPos += Math.sign(d) * Math.min(Math.abs(d), dt / 0.7);
+        const u = this.doorPos;
+        this.door.open(u * u * (3 - 2 * u));
+        busy = true;
+      }
+    }
+    return busy;
+  }
+
+  /** Show or hide the guard door (it is still drawn open/closed as the machine runs). */
+  setDoorVisible(v: boolean) {
+    this.door.group.visible = v;
   }
 
   rebuildPart(grid: Grid, now: number) {

@@ -9,7 +9,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-from app.gcode.parser import Block, ParsedProgram, parse_program
+from app.gcode.parser import Block, ParsedProgram, is_turn_stop, parse_program
 
 Severity = Literal["error", "warning", "info"]
 
@@ -37,6 +37,7 @@ STANDARD_M: dict[int, str] = {
 _OP_PATTERN = re.compile(
     r"\b(1ST|2ND|3RD|[4-9]TH)\s*(OPN|OPR|OP|SIDE|OPERATION|SETUP)\b", re.IGNORECASE
 )
+
 _TOOL_COMMENT = re.compile(r"\(([^)]*)\)")
 
 
@@ -232,7 +233,10 @@ def _check_flow(prog: ParsedProgram, res: ValidationResult) -> None:
             res.add(
                 "W_M00_STOP",
                 "warning",
-                "M00 program stop: the machine stops here until Cycle Start is pressed again.",
+                "M00 program stop: the operator turns the part around here (see the comments "
+                "above it), then presses Cycle Start."
+                if is_turn_stop(b)
+                else "M00 program stop: the machine stops here until Cycle Start is pressed again.",
                 b.line_no,
             )
         if 99 in mcs and b.get("P") is not None:

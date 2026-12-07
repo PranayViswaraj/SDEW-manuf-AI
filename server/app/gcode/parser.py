@@ -55,6 +55,12 @@ class Block:
         return int(n) if n is not None else None
 
 
+def is_turn_stop(b: Block) -> bool:
+    """M00 where the operator turns the part around: the generator writes M00(TURN PART AROUND).
+    The part is re-clamped there, as at an M30 between two operations."""
+    return 0 in b.m_codes() and any("TURN" in c.upper() for c in b.comments)
+
+
 @dataclass
 class ParsedProgram:
     lines: list[str]  # normalised lines (no \r), as shown to the user

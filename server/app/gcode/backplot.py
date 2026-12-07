@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from app.gcode.parser import Block, ParsedProgram, parse_program
+from app.gcode.parser import Block, ParsedProgram, is_turn_stop, parse_program
 
 Kind = Literal["rapid", "feed"]
 Point = tuple[float, float]  # (z, r)
@@ -30,7 +30,7 @@ class Segment:
     kind: Kind
     points: list[Point]
     cycle: bool = False
-    op: int = 1  # operation number (a new one starts after each M30 / M02)
+    op: int = 1  # operation number (a new one after each M30 / M02 / M00 turn-around stop)
     label: str = ""  # tool name from the program comments, e.g. "32.0 UDRILL"
 
     def to_dict(self) -> dict[str, Any]:
@@ -252,7 +252,7 @@ class _Plotter:
             self._g83(b)
         elif b.get("X") or b.get("Z") or b.get("U") or b.get("W"):
             self._motion(b)
-        if 30 in mcs or 2 in mcs:
+        if 30 in mcs or 2 in mcs or is_turn_stop(b):
             self.s.x = self.s.z = None  # end of operation: part re-clamped next
             self.op += 1
         return i + 1
