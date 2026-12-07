@@ -1224,7 +1224,8 @@ def test_grooves_and_threads_after_turning_around_are_cut_in_the_second_clamping
     # groove 15 from the back face on the Ø45 left by side 1 (offset on the left edge: -15 - 3)
     # the groove is the insert's width: one plunge to size from 0.5 a side over the Ø44.975
     assert "G0Z-18.0\nG0X45.975\nG1X40.0F0.05\nG4X0.075\nG1X45.975\nG0X" in second
-    assert "G76X34.054Z-10.0P920Q300F1.5" in second  # M36x1.5-6g on the back Ø36 step
+    # M36x1.5-6g on the back Ø36 step, pulling out over 0.8 lead (2 mm to the shoulder)
+    assert "G76P010860Q50R0.05\nG76X34.054Z-11.2P920Q300F1.5" in second
     assert any(o["summary"].startswith("2nd side: 1 groove") for o in res.operations)
 
 
@@ -1404,7 +1405,7 @@ def test_a_short_drill_from_the_drawing_gets_a_back_drill() -> None:
         )
     )
     assert problems == [] and geo is not None and geo.back is not None
-    assert geo.back.drill == (20.0, 15.2)  # no bigger than the front hole; 8 + 24 x 0.3 point
+    assert geo.back.drill == (20.0, 8.0)  # no bigger than the front hole; flat to the recess floor
     assert any("Second clamping: drill D20" in n for n in geo.notes)
 
 
@@ -1715,3 +1716,32 @@ def test_rows_in_any_order_are_arranged_for_the_program() -> None:
     assert a.text is not None, a.problems
     assert not any("fillet must come" in x for x in a.problems)
     assert a.text == b.text
+
+
+def test_stud_back_recess_is_drilled_from_the_back_never_through_the_thread() -> None:
+    """2330C12501: the Ø25 x 10 recess is in the back face of the Ø35 flange. Drilling it from
+    the front would run a Ø20 drill through the Ø12 threaded end (operators: scrap part). It is
+    drilled from the back, flat to the recess floor; the front is faced and parted to centre."""
+    s = setup()
+    s["back"] = {"face_stock": 0.5}
+    r = gen(stud("chamfer od12 fillet thread od35 flip bore"), s)
+    assert r.problems == [] and r.text
+    first, second = r.text.split("M00(TURN PART AROUND)")
+    assert "G74" not in first and "T0101" not in first  # no drill on the threaded side
+    assert "G1X-1.6F0.2" in first  # front faced to centre
+    assert "X0.0F0.025" in first  # parted right off
+    assert "T0101" in second and "G74Z-10.0" in second  # drilled from the back, 10 deep
+    # the thread runs out over one lead (no relief groove), clear of the R1 fillet at Z-21
+    assert "G76P011060Q50R0.05\nG76X10.059Z-19.5P920Q300F1.5" in first
+    assert "USE A SPLIT THREADED" in first  # 2nd op grips the M12 thread
+
+
+def test_a_hole_that_breaks_through_the_outside_is_refused() -> None:
+    geo, problems = read_geometry(
+        _side_table(
+            {"type": "od", "diameter": 12.0, "length": 20.0},
+            {"type": "drill", "diameter": 14.0, "depth": 10.0},
+        )
+    )
+    assert geo is None
+    assert any("would break through the D12.0 outside" in q for q in problems)

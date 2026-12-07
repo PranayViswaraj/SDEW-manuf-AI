@@ -19,6 +19,9 @@ export interface HelixThread {
   pitch: number;
   internal: boolean;
   leftHand?: boolean;
+  /** diameter the cutting has reached so far (part-cut thread): the groove is cut down to here
+   *  only, the flanks above it as the insert leaves them. Omitted: the full thread. */
+  cutTo?: number;
 }
 
 /** ISO basic profile height as a fraction (0 root .. 1 crest) at a point u (0..1) along one
@@ -58,6 +61,15 @@ export function helixThreadGeometry(
   const rMaj = t.major / 2;
   const rMin = t.minor / 2;
   const hand = t.leftHand ? -1 : 1;
+  // how deep the groove is so far (external: the root moves in; internal: out)
+  const rNow =
+    t.cutTo === undefined
+      ? t.internal
+        ? rMaj
+        : rMin
+      : t.internal
+        ? Math.min(rMaj, Math.max(rMin, t.cutTo / 2))
+        : Math.max(rMin, Math.min(rMaj, t.cutTo / 2));
   const xFrame = opts.frame === 'x';
   const phiFrom = opts.phiFrom ?? 0;
   const phiTo = opts.phiTo ?? Math.PI * 2;
@@ -80,8 +92,8 @@ export function helixThreadGeometry(
       const u = (p - t.p0) / t.pitch - (hand * phi) / (Math.PI * 2);
       const f = isoProfile(u);
       let r: number;
-      if (t.internal) r = rMaj - (rMaj - rMin) * f;
-      else r = Math.min(rMin + (rMaj - rMin) * f, Math.max(rMin, envelope(p)));
+      if (t.internal) r = Math.min(rMaj - (rMaj - rMin) * f, Math.max(rMin, rNow));
+      else r = Math.min(Math.max(rMin + (rMaj - rMin) * f, rNow), Math.max(rMin, envelope(p)));
       put(pos, o, r, phi, p);
       o += 3;
     }

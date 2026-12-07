@@ -784,24 +784,36 @@ def read_geometry(
                 f"{fallback.program} faces inside it."
             )
     # The second clamping bores (or grooves the bore) from the back face: its boring bar needs a
-    # hole there. Unless the drawing gives a drill for that side, the first clamping drills
-    # right through, small enough for every bore of both ends.
+    # hole there. A bore that goes right through is drilled through from the front, small
+    # enough for every bore of both ends. A blind bore in the back face (a recess) is drilled
+    # from the back in the second clamping, only as deep as the recess: drilling it from the
+    # front would run the drill through the front end of the part (e.g. a 20 mm hole through
+    # a 12 mm threaded stud).
     back_needs_hole = (
         back is not None
         and back.drill is None
         and (bool(back.bores) or any(g.internal for g in back.grooves))
     )
-    if (bores or back_needs_hole) and drill is None:
-        smallest = [s.dia for s in bores] + ([s.dia for s in back.bores] if back else [])
+    back_blind = (
+        back_needs_hole
+        and back is not None
+        and bool(back.bores)
+        and -back.bores[-1].z_back + (-bores[-1].z_back if bores else 0.0) < length - 1e-9
+    )  # a back recess that does not meet a front bore
+    through_needed = back_needs_hole and not back_blind
+    if (bores or through_needed) and drill is None:
+        smallest = [s.dia for s in bores] + (
+            [s.dia for s in back.bores] if back and through_needed else []
+        )
         hole_for = min(smallest) if smallest else None
         if hole_for is None and back is not None:  # only a bore groove: from its bore size
             hole_for = min(g.dia for g in back.grooves if g.internal) - 2.0
-        deepest = length if back_needs_hole else -bores[-1].z_back
+        deepest = length if through_needed else -bores[-1].z_back
         drill = standard_drill(hole_for, deepest, length) if hole_for else None
         if drill is not None:
             why = (
                 "through the part, so the second clamping can bore from the back"
-                if back_needs_hole
+                if through_needed
                 else "the drawing shows only the finished bore"
             )
             notes.append(
@@ -813,15 +825,27 @@ def read_geometry(
     if back is not None and back_needs_hole and back.bores and short:
         # the first side's drill (from the drawing or the proven program) stops short:
         # drill the back too, no bigger than the front hole it runs into
-        own = standard_drill(min(s.dia for s in back.bores), -back.bores[-1].z_back, length)
+        depth_b = -back.bores[-1].z_back
+        own = standard_drill(min(s.dia for s in back.bores), depth_b, length)
         if own is not None:
             dia = min(own[0], drill[0]) if drill else own[0]
-            back.drill = (dia, own[1])
-            notes.append(
-                f"Second clamping: drill D{fmt(dia)} to depth {fmt(own[1])} from the back "
-                "face (standard choice: the back bore needs a hole to start from, and the "
-                "first side's hole does not go through). Check the drill on the machine."
-            )
+            if back_blind:
+                # a recess with a flat floor: drill only to the floor (flat-bottom U drill), so
+                # no drill point runs on into the thinner part beyond it
+                back.drill = (dia, round(depth_b, 1))
+                notes.append(
+                    f"Second clamping: drill D{fmt(dia)} to depth {fmt(depth_b)} from the back "
+                    f"face for the D{fmt(back.bores[-1].dia)} x {fmt(depth_b)} recess, then bore "
+                    "it. Use a flat-bottom (U) drill: a pointed drill leaves a cone in the floor. "
+                    "Check the drill on the machine."
+                )
+            else:
+                back.drill = (dia, own[1])
+                notes.append(
+                    f"Second clamping: drill D{fmt(dia)} to depth {fmt(own[1])} from the back "
+                    "face (standard choice: the back bore needs a hole to start from, and the "
+                    "first side's hole does not go through). Check the drill on the machine."
+                )
 
     # checks that need every number
     if (bar_given and bar <= 0) or length <= 0:
@@ -862,6 +886,7 @@ def read_geometry(
     for t in threads:
         if t.pitch <= 0 or t.length <= 0:
             p.append(f"Thread {t.size}: pitch and length must be above 0.")
+    _check_walls(od, back, bores, drill, length, p)
     geo = Geometry(material, bar, length, od, bores, drill, grooves, threads, notes, start_x)
     geo.face_grooves = face_grooves
     if back is not None:
@@ -875,6 +900,57 @@ def read_geometry(
     geo.max_turn_z = fallback.max_turn_z if fallback else None
     geo.max_turn_source = fallback.max_turn_source if fallback else ""
     return geo, []
+
+
+MIN_WALL = 0.5  # mm a side between a hole and the outside (thin sleeves run near 1 mm)
+
+
+def _check_walls(
+    od: list[Step],
+    back: BackSide | None,
+    bores: list[Step],
+    drill: tuple[float, float] | None,
+    length: float,
+    p: list[str],
+) -> None:
+    """No drill or bore may break out through the outside: every hole must stay MIN_WALL inside
+    the turned OD over its whole depth. Front frame: Z0 = front face, Z negative to the back;
+    a back-side Z (from the back face) is -length - z in the front frame."""
+    outside: list[tuple[float, float, float]] = []  # (z_hi, z_lo, smallest dia)
+    for s in od:
+        outside.append((s.z_front, s.z_back, min(s.d0, s.dia)))
+    if back is not None:
+        for s in back.od:
+            outside.append((-length - s.z_front, -length - s.z_back, min(s.d0, s.dia)))
+
+    def check(dia: float, za: float, zb: float, what: str) -> None:
+        hi, lo = max(za, zb), min(za, zb)
+        ds = [d for a, b, d in outside if min(a, b) < hi - 1e-6 and max(a, b) > lo + 1e-6]
+        if not ds:
+            return
+        o = min(ds)
+        if (o - dia) / 2 < MIN_WALL - 1e-9:
+            p.append(
+                f"{what} would break through the D{fmt(o)} outside (wall "
+                f"{fmt(max(0.0, (o - dia) / 2))} mm, at least {fmt(MIN_WALL)} needed). "
+                "Check the hole size, its depth, and which face it is cut from."
+            )
+
+    if drill and drill[0] > 0:
+        what = f"The D{fmt(drill[0])} front drill to depth {fmt(drill[1])}"
+        check(drill[0], 0.0, -drill[1], what)
+    for s in bores:
+        check(s.dia, s.z_front, s.z_back, f"The D{fmt(s.dia)} bore")
+    if back is not None:
+        if back.drill and back.drill[0] > 0:
+            check(
+                back.drill[0],
+                -length,
+                -length + back.drill[1],
+                f"The D{fmt(back.drill[0])} back drill to depth {fmt(back.drill[1])}",
+            )
+        for s in back.bores:
+            check(s.dia, -length - s.z_front, -length - s.z_back, f"The back D{fmt(s.dia)} bore")
 
 
 def _check_face_grooves(geo: Geometry, back: BackSide | None, limit_x: float, p: list[str]) -> None:
@@ -1409,7 +1485,7 @@ def generate(
     if outer:
         _cut_grooves(w, outer, vals["groove"], xs, c, ops, "")
     if geo.threads:
-        _cut_threads(w, geo.threads, vals["thread"], xs, c, ops, "")
+        _cut_threads(w, geo.threads, vals["thread"], xs, c, ops, "", geo.od, geo.grooves)
 
     front_fg = [fg for fg in geo.face_grooves if fg.end == "front"]
     if front_fg:
@@ -1443,7 +1519,14 @@ def generate(
         # The machine stops (M00) and the comments tell the operator to turn the part around;
         # Cycle Start then runs the second side. Its first N block can still be found by
         # sequence search, to run only the second side (a batch of first sides done before).
-        w.turn_around(part_off=bool(part_off), stock=back_stock, grip=float(g["grip"]))
+        grip = float(g["grip"])
+        on_thread = next((t for t in geo.threads if t.z_start > -grip), None)
+        w.turn_around(
+            part_off=bool(part_off),
+            stock=back_stock,
+            grip=grip,
+            gripped_thread=f"{on_thread.size}X{fmt(on_thread.pitch)}" if on_thread else "",
+        )
         ops.append(
             {
                 "key": "turn",
@@ -1648,7 +1731,7 @@ def _second_clamping(
     if outer:
         _cut_grooves(w, outer, vals["groove"], xo, c, ops, "2nd side: ")
     if b.threads:
-        _cut_threads(w, b.threads, vals["thread"], xo, c, ops, "2nd side: ")
+        _cut_threads(w, b.threads, vals["thread"], xo, c, ops, "2nd side: ", b.od, b.grooves)
 
     back_fg = [fg for fg in geo.face_grooves if fg.end == "back"]
     if back_fg:
@@ -1706,10 +1789,13 @@ def _cut_threads(
     c: float,
     ops: list[dict[str, Any]],
     side: str,
+    od: list[Step] | None = None,
+    grooves: list[Groove] | None = None,
 ) -> None:
     w.tool_start(tv["tool"], tv["rpm"], f"G0X{fmt(xs)}Z{fmt(c)}")
     done: list[str] = []
     for t in threads:
+        pull = _thread_pull_out(t, od or [], grooves or [])
         h = round(0.61343 * t.pitch, 3)  # ISO 68-1 external thread depth
         # cut deeper than the basic profile by es + half of Td2, so the pitch diameter lands in
         # the middle of the class's band (at the basic depth a 6g thread is above its maximum:
@@ -1717,24 +1803,46 @@ def _cut_threads(
         es, _, td2 = iso_external(t.major, t.pitch, t.cls)
         minor = round(t.major - 2 * h + es - td2 / 2, 3)
         d2 = t.major - 0.649519 * t.pitch + es - td2 / 2
-        od = f", OD turned to {fmt(t.turned)}" if t.turned is not None else ""
+        odn = f", OD turned to {fmt(t.turned)}" if t.turned is not None else ""
         assumed = "" if t.cls_given else ", class not on the drawing: 6g assumed"
         done.append(
-            f"{t.size}x{fmt(t.pitch)}-{t.cls} (pitch dia {d2:.3f} +/-{td2 / 2:.3f}{od}{assumed})"
+            f"{t.size}x{fmt(t.pitch)}-{t.cls} (pitch dia {d2:.3f} +/-{td2 / 2:.3f}{odn}{assumed})"
         )
         lead = _thread_lead_in(tv["rpm"], t.pitch, c)
         w.raw(f"G0X{fmt(t.major + 2 * c)}Z{fmt(t.z_start + lead)}")
+        # P mm rr aa: finishing passes, pull-out chamfer (0.1 x lead), 60 deg insert. With no
+        # relief groove the tool pulls out along the thread over `pull` leads after the full
+        # length, so the thread runs out like a die-cut one instead of stopping in a step.
         w.raw(
-            f"G76P{int(tv['finish_passes']):02d}0060Q{round(tv['min_depth'] * 1000)}"
+            f"G76P{int(tv['finish_passes']):02d}{pull:02d}60Q{round(tv['min_depth'] * 1000)}"
             f"R{fmt(tv['finish_allowance'])}"
         )
+        z_end = t.z_start - t.length - pull * t.pitch / 10
         w.raw(
-            f"G76X{fmt(minor)}Z{fmt(t.z_start - t.length)}P{round(h * 1000)}"
+            f"G76X{fmt(minor)}Z{fmt(round(z_end, 3))}P{round(h * 1000)}"
             f"Q{round(tv['first_depth'] * 1000)}F{fmt(t.pitch)}"
         )
     w.raw(f"G0X{fmt(xs)}Z{fmt(c)}")
     w.tool_end()
     ops.append(_op("thread", tv, side + ", ".join(done)))
+
+
+def _thread_pull_out(t: Thread, od: list[Step], grooves: list[Groove]) -> int:
+    """Pull-out chamfer for G76 in 0.1 x lead (0 = straight out). None when a relief groove
+    starts at the thread end (the tool runs into it). Else one lead, less when the next
+    shoulder (or its fillet) is closer than a lead and a half past the thread end, so the
+    insert never touches it."""
+    end = t.z_start - t.length
+    for g in grooves:
+        if not g.internal and -g.position <= end + 1e-6 and -g.position >= end - t.pitch:
+            return 0
+    host = next((s for s in od if s.z_front >= end - 1e-6 >= s.z_back - 1e-6), None)
+    if host is None:
+        return 0
+    room = end - host.z_back - (host.fillet or 0.0)  # mm from the thread end to the shoulder
+    if room >= 1.5 * t.pitch - 1e-9:
+        return 10
+    return max(0, min(10, int((room - 0.5 * t.pitch) / t.pitch * 10 + 1e-9)))
 
 
 def _cut_face_grooves(
@@ -2145,7 +2253,9 @@ class _Writer:
         self._stop()
         self.raw("M30")
 
-    def turn_around(self, *, part_off: bool, stock: float, grip: float) -> None:
+    def turn_around(
+        self, *, part_off: bool, stock: float, grip: float, gripped_thread: str = ""
+    ) -> None:
         """Program stop for the operator to turn the part around (second clamping). The spindle
         and coolant are off and the turret is home; the comments are the instructions shown on
         the control's program screen at the stop."""
@@ -2157,6 +2267,9 @@ class _Writer:
         else:
             self.raw("(1. OPEN THE CHUCK, TAKE THE PART OUT)")
         self.raw(f"(2. GRIP {fmt(grip)} MM OF THE FINISHED FRONT END, BACK END OUT)")
+        if gripped_thread:
+            self.raw(f"(   THE GRIP IS ON THE {gripped_thread} THREAD - USE A SPLIT THREADED)")
+            self.raw("(   BUSH OR SOFT JAWS, NEVER HARD JAWS ON THE THREAD)")
         self.raw(f"(3. TOUCH OFF THE BACK FACE AS Z{fmt(stock)})")
         self.raw("(4. CLOSE THE DOOR, PRESS CYCLE START)")
         self.raw("M00(TURN PART AROUND)")

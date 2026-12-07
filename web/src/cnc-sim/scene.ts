@@ -633,34 +633,41 @@ export class CncScene {
     this.threads = zones;
   }
 
-  /** Show each thread once its op has cut it. The part frame is mirrored in the first setup
-   *  (scale x = -1), which would turn a right-hand helix into a left-hand one: the helix is
-   *  built the other way round there, so the thread on screen is always right hand. */
+  /** Each thread as the passes have cut it so far: nothing before the first pass, then the
+   *  helical groove one pass deeper each time the insert runs along the thread (G76 / G32), the
+   *  full thread after the last. It turns with the part, so the spiral runs along as it spins.
+   *  The part frame is mirrored in the first setup (scale x = -1), which would turn a
+   *  right-hand helix into a left-hand one: the helix is built the other way round there, so
+   *  the thread on screen is always right hand. */
   updateThreads(now: number) {
     if (!this.threads.length) return;
     const mirror = this.partPlace.scale.x < 0;
-    const key = `${mirror}|${this.cutaway}`;
-    if (key !== this.threadKey) {
-      this.clearThreads();
-      this.threadKey = key;
-      for (const z of this.threads) {
-        const g = helixThreadGeometry({ ...z, leftHand: mirror }, z.internal ? undefined : z.envelope, {
-          frame: 'x',
-          phiFrom: this.cutaway ? Math.PI / 2 : 0,
-          phiTo: Math.PI * 2,
-          around: 96,
-        });
-        if (!g) continue;
-        const mesh = new THREE.Mesh(g, this.threadMat);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        this.partPlace.add(mesh);
-        this.threadMeshes.push(mesh);
-      }
-    }
+    const depth = this.threads.map((z) => {
+      // deepest pass finished (or under way: the insert is in the cut) by now
+      let x: number | null = null;
+      for (const ps of z.passes)
+        if (ps.t0 <= now + 1e-6) x = x === null ? ps.x : z.internal ? Math.max(x, ps.x) : Math.min(x, ps.x);
+      return x;
+    });
+    const key = `${mirror}|${this.cutaway}|${depth.map((d) => (d === null ? '-' : d.toFixed(3))).join(',')}`;
+    if (key === this.threadKey) return;
+    this.clearThreads();
+    this.threadKey = key;
     this.threads.forEach((z, k) => {
-      const mesh = this.threadMeshes[k];
-      if (mesh) mesh.visible = now >= z.t1 - 1e-6;
+      const cutTo = depth[k];
+      if (cutTo === null) return;
+      const g = helixThreadGeometry({ ...z, leftHand: mirror, cutTo }, z.internal ? undefined : z.envelope, {
+        frame: 'x',
+        phiFrom: this.cutaway ? Math.PI / 2 : 0,
+        phiTo: Math.PI * 2,
+        around: 96,
+      });
+      if (!g) return;
+      const mesh = new THREE.Mesh(g, this.threadMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.partPlace.add(mesh);
+      this.threadMeshes.push(mesh);
     });
   }
 

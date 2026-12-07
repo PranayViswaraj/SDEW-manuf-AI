@@ -2,16 +2,19 @@
  * Threads the program cuts (G76 / G32 passes), as helical zones on the part: where (part frame p),
  * pitch, root and crest diameters, inside or outside, and the turned outline before threading
  * (so the first turn is cut short by the chamfer, as on the real part). The cutting grid is
- * axisymmetric, so after the passes it holds the thread's root; the scene lays a real helix
- * (ISO profile) over it from the end of the threading op.
+ * axisymmetric, so after each pass it holds that pass's depth; the scene lays the helix (ISO
+ * profile) over it, cut as deep as the passes so far, so the thread forms pass by pass.
  */
 import { toPart } from './grid';
 import { F, MOVE_TYPE, STRIDE, type Job } from './job';
 
 export interface ThreadZone {
   setup: number;
-  /** sim time the threading op ends: the helix shows from then on */
+  /** sim time the threading op ends */
   t1: number;
+  /** each pass along the thread: when it starts and ends, and the diameter it cuts to. The
+   *  groove is shown as deep as the passes so far, so it is cut pass by pass like on the machine */
+  passes: { t0: number; t1: number; x: number }[];
   p0: number;
   p1: number;
   major: number;
@@ -40,6 +43,7 @@ export function threadZones(job: Job): ThreadZone[] {
     let zHi = -Infinity;
     let pitch = 0;
     const xs: number[] = [];
+    const passes: { t0: number; t1: number; x: number }[] = [];
     for (const i of idx) {
       const o = i * STRIDE;
       const z0 = m[o + F.z0];
@@ -49,6 +53,7 @@ export function threadZones(job: Job): ThreadZone[] {
       zHi = Math.max(zHi, z0, z1);
       if (m[o + F.feedRev] > 0) pitch = m[o + F.feedRev];
       xs.push(m[o + F.x1]);
+      passes.push({ t0: m[o + F.t0], t1: m[o + F.t1], x: m[o + F.x1] });
     }
     if (!xs.length || !(pitch > 0) || !(zHi > zLo)) continue;
     // passes go deeper: outward for an inside thread, inward for an outside one
@@ -100,6 +105,7 @@ export function threadZones(job: Job): ThreadZone[] {
     out.push({
       setup: op.setup,
       t1: op.t1,
+      passes,
       p0: q0,
       p1: q1,
       major,
