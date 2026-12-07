@@ -801,7 +801,7 @@
         {
           "type": "fillet",
           "fields": {
-            "radius": 1
+            "radius": 2
           }
         },
         {

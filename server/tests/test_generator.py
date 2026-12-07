@@ -1660,7 +1660,7 @@ def stud(order: str) -> dict[str, Any]:
         "chamfer": feat("chamfer", size=1.0, angle=45.0),
         "od12": feat("od", diameter=12.0, length=22.0, tol_plus=0.0, tol_minus=-0.27),
         "thread": feat("thread", size="M12", pitch=1.5, length=18.0, tol_class="6g"),
-        "fillet": feat("fillet", radius=1.0),
+        "fillet": feat("fillet", radius=2.0),
         "od35": feat("od", diameter=35.0, length=14.0, tol_plus=0.8, tol_minus=-0.8),
         "flip": feat("flip"),
         "bore": feat("bore", diameter=25.0, depth=10.0, tol_plus=0.5, tol_minus=-0.5),
@@ -1731,8 +1731,8 @@ def test_stud_back_recess_is_drilled_from_the_back_never_through_the_thread() ->
     assert "G1X-1.6F0.2" in first  # front faced to centre
     assert "X0.0F0.025" in first  # parted right off
     assert "T0101" in second and "G74Z-10.0" in second  # drilled from the back, 10 deep
-    # the thread runs out over one lead (no relief groove), clear of the R1 fillet at Z-21
-    assert "G76P011060Q50R0.05\nG76X10.059Z-19.5P920Q300F1.5" in first
+    # no relief groove: the thread runs out over 0.8 lead, clear of the R2 fillet from Z-20
+    assert "G76P010860Q50R0.05\nG76X10.059Z-19.2P920Q300F1.5" in first
     assert "USE A SPLIT THREADED" in first  # 2nd op grips the M12 thread
 
 
