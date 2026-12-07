@@ -5,6 +5,11 @@ import type { SolidFeature } from '../api/types';
 import type { ThreadSpan } from '../lib/partModel';
 import { cutters } from '../lib/solidCuts';
 import { cutSolid, sharpCorners } from '../lib/solidMesh';
+import { helixThreadGeometry } from '../lib/threadMesh';
+
+// stable defaults: a new [] on every render would rebuild the scene (and reset the view) each time
+const NO_SOLID: SolidFeature[] = [];
+const NO_THREADS: ThreadSpan[] = [];
 
 type View = 'iso' | 'front' | 'top' | 'end';
 /** holder rotation: [tilt about X, turn about Y]. Isometric = 35.26° tilt, 45° turn. */
@@ -15,34 +20,42 @@ const VIEWS: Record<View, [number, number]> = {
   end: [0, -Math.PI / 2],
 };
 
-/** Thread teeth (V at the pitch) on the cylinders the threads are cut on, so a thread looks like
- *  one. pts: [p, r] with p ascending; external threads cut down to the root, internal ones out. */
-function withTeeth(pts: [number, number][], threads: ThreadSpan[], internal: boolean): [number, number][] {
-  const list = threads.filter((t) => t.internal === internal && t.pitch && t.pitch > 0);
-  if (!list.length) return pts;
+/** Radius of an outline at p (p ascending; the larger value at a radial face). */
+function radiusAt(pts: [number, number][], p: number): number {
+  let best = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [p0, r0] = pts[i - 1];
+    const [p1, r1] = pts[i];
+    if (p < Math.min(p0, p1) - 1e-9 || p > Math.max(p0, p1) + 1e-9) continue;
+    best = Math.max(
+      best,
+      Math.abs(p1 - p0) < 1e-9 ? Math.max(r0, r1) : r0 + ((r1 - r0) * (p - p0)) / (p1 - p0),
+    );
+  }
+  return best;
+}
+
+/** The body under a thread: over [q0, q1] the outline is cut down to the thread's root (outside)
+ *  or opened out to it (inside); the helix is laid over it. pts: [p, r], p ascending. */
+function sinkThread(pts: [number, number][], q0: number, q1: number, root: number, internal: boolean) {
+  const cap = (r: number) => (internal ? Math.max(r, root) : Math.min(r, root));
+  const inside = (p: number) => p > q0 + 1e-9 && p < q1 - 1e-9;
   const out: [number, number][] = [];
   for (let i = 0; i < pts.length; i++) {
-    out.push(pts[i]);
-    const a = pts[i];
-    const b = pts[i + 1];
-    if (!b || Math.abs(a[1] - b[1]) > 1e-6 || Math.abs(b[0] - a[0]) < 1e-6) continue;
-    const lo = Math.min(a[0], b[0]);
-    const hi = Math.max(a[0], b[0]);
-    for (const t of list) {
-      const crest = (internal ? t.minor : t.major) / 2;
-      if (Math.abs(a[1] - crest) > 0.6) continue;
-      const from = Math.max(lo, t.p0);
-      const to = Math.min(hi, t.p1);
-      const P = t.pitch as number;
-      if (to - from < P) continue;
-      const root = (internal ? t.major : t.minor) / 2;
-      const teeth: [number, number][] = [];
-      for (let q = from; q + P <= to + 1e-9; q += P) {
-        teeth.push([q, a[1]], [q + P / 2, root], [q + P, a[1]]);
+    const [p, r] = pts[i];
+    const prev = pts[i - 1];
+    // crossing into or out of the span between the previous point and this one
+    for (const q of [q0, q1]) {
+      if (prev && prev[0] < q - 1e-9 && p > q + 1e-9) {
+        const rq = prev[1] + ((r - prev[1]) * (q - prev[0])) / (p - prev[0]);
+        if (q === q0) out.push([q, rq], [q, cap(rq)]);
+        else out.push([q, cap(rq)], [q, rq]);
       }
-      if (a[0] > b[0]) teeth.reverse();
-      out.push(...teeth);
     }
+    if (Math.abs(p - q0) < 1e-9 && (!prev || prev[0] < q0 - 1e-9)) out.push([p, r], [p, cap(r)]);
+    else if (Math.abs(p - q1) < 1e-9 && pts[i + 1] && pts[i + 1][0] > q1 + 1e-9)
+      out.push([p, cap(r)], [p, r]);
+    else out.push([p, inside(p) ? cap(r) : r]);
   }
   return out;
 }
@@ -57,8 +70,8 @@ function withTeeth(pts: [number, number][], threads: ThreadSpan[], internal: boo
 export default function PartPreview3D({
   outer,
   inner,
-  solid = [],
-  threads = [],
+  solid = NO_SOLID,
+  threads = NO_THREADS,
   height = 300,
 }: {
   outer: [number, number][];
@@ -95,9 +108,14 @@ export default function PartPreview3D({
 
     // profile in (radius, axial) for LatheGeometry: outer front→back, then inner back→front
     const L = outer[outer.length - 1][0];
-    const out2 = withTeeth(outer, threads, false);
     const inn0 = inner.length ? inner : [[0, 0] as [number, number], [L, 0] as [number, number]];
-    const inn = withTeeth(inn0, threads, true);
+    // threads: the body is cut to the root over the thread, the helix goes on top of it
+    const helix = threads.filter((t) => t.pitch && t.pitch > 0 && t.major > t.minor);
+    let out2 = outer;
+    let inn = inn0;
+    for (const t of helix)
+      if (t.internal) inn = sinkThread(inn, t.p0, t.p1, t.major / 2, true);
+      else out2 = sinkThread(out2, t.p0, t.p1, t.minor / 2, false);
     const pts: THREE.Vector2[] = [];
     pts.push(new THREE.Vector2(Math.max(inn[0][1], 0.001), 0));
     for (const [p, r] of out2) pts.push(new THREE.Vector2(r, p));
@@ -124,6 +142,17 @@ export default function PartPreview3D({
       new THREE.LineBasicMaterial({ color: 0x1f2937, transparent: true, opacity: 0.55 }),
     );
     part.add(edges);
+    // the threads: the ISO profile swept along a helix (right hand unless LH)
+    const helixGeos: THREE.BufferGeometry[] = [];
+    for (const t of helix) {
+      const g = helixThreadGeometry(
+        { ...t, pitch: t.pitch as number },
+        t.internal ? undefined : (p) => radiusAt(outer, p),
+      );
+      if (!g) continue;
+      helixGeos.push(g);
+      part.add(new THREE.Mesh(g, mat));
+    }
     const holder = new THREE.Group();
     holder.add(part);
     scene.add(holder);
@@ -254,6 +283,7 @@ export default function PartPreview3D({
       edges.geometry.dispose();
       (edges.material as THREE.Material).dispose();
       geo.dispose();
+      helixGeos.forEach((g) => g.dispose());
       mat.dispose();
       env.dispose();
       pmrem.dispose();

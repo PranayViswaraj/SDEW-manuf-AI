@@ -90,6 +90,8 @@ export interface ThreadSpan {
   /** e.g. "M12×1.5-6g" */
   label: string;
   internal: boolean;
+  /** "LH" on the drawing: a left-hand thread */
+  leftHand: boolean;
 }
 
 /** ISO metric root diameter: external d3 = d − 1.22687·P, internal D1 = D − 1.08253·P. */
@@ -733,6 +735,7 @@ export function buildPartModel(data: FeatureTableData | null | undefined): PartM
               pitch: p,
               label: `M${major}${p ? `×${p}` : ''}${cls ? `-${cls}` : ''}`,
               internal: !!inside,
+              leftHand: /\bLH\b/i.test(`${size} ${cls ?? ''}`),
             });
           }
         } else

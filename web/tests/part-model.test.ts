@@ -263,7 +263,7 @@ describe('the stud: thread, back-face recess, chamfer contour', () => {
 
   it('puts the M12x1.5 thread over the first 25 mm with the ISO root diameter', () => {
     expect(m.threads).toEqual([
-      { p0: 0, p1: 25, major: 12, minor: 10.16, pitch: 1.5, label: 'M12×1.5-6g', internal: false },
+      { p0: 0, p1: 25, major: 12, minor: 10.16, pitch: 1.5, label: 'M12×1.5-6g', internal: false, leftHand: false },
     ]);
   });
 

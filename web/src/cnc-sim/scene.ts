@@ -30,6 +30,8 @@ import {
 } from './models';
 import { setUnknownDrill } from './tools';
 import { labelTexture, turnedTexture } from './textures';
+import { threadZones, type ThreadZone } from './threads';
+import { helixThreadGeometry } from '../lib/threadMesh';
 
 export type Look = 'real' | 'video' | 'enhanced';
 export type ViewPreset = 'iso' | 'front' | 'top' | 'follow';
@@ -366,6 +368,7 @@ export class CncScene {
 
   setJob(job: Job) {
     this.job = job;
+    this.setThreads(threadZones(job));
     // same drill size the worker cut with (a "U DRILL" comment gives none)
     setUnknownDrill(job.drillGuess);
     this.setup = -1;
@@ -602,6 +605,65 @@ export class CncScene {
     this.door.group.visible = v;
   }
 
+  // ------------------------------------------------------------------ threads
+
+  private threads: ThreadZone[] = [];
+  private threadMeshes: THREE.Mesh[] = [];
+  private threadKey = '';
+  private threadMat = new THREE.MeshStandardMaterial({
+    color: '#b9c2cc',
+    metalness: 0.9,
+    roughness: 0.28,
+    side: THREE.DoubleSide,
+    envMapIntensity: 1.15,
+  });
+
+  private clearThreads() {
+    for (const m of this.threadMeshes) {
+      this.partPlace.remove(m);
+      m.geometry.dispose();
+    }
+    this.threadMeshes = [];
+    this.threadKey = '';
+  }
+
+  /** The job's threads: real helices laid over the root the passes leave in the grid. */
+  setThreads(zones: ThreadZone[]) {
+    this.clearThreads();
+    this.threads = zones;
+  }
+
+  /** Show each thread once its op has cut it. The part frame is mirrored in the first setup
+   *  (scale x = -1), which would turn a right-hand helix into a left-hand one: the helix is
+   *  built the other way round there, so the thread on screen is always right hand. */
+  updateThreads(now: number) {
+    if (!this.threads.length) return;
+    const mirror = this.partPlace.scale.x < 0;
+    const key = `${mirror}|${this.cutaway}`;
+    if (key !== this.threadKey) {
+      this.clearThreads();
+      this.threadKey = key;
+      for (const z of this.threads) {
+        const g = helixThreadGeometry({ ...z, leftHand: mirror }, z.internal ? undefined : z.envelope, {
+          frame: 'x',
+          phiFrom: this.cutaway ? Math.PI / 2 : 0,
+          phiTo: Math.PI * 2,
+          around: 96,
+        });
+        if (!g) continue;
+        const mesh = new THREE.Mesh(g, this.threadMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.partPlace.add(mesh);
+        this.threadMeshes.push(mesh);
+      }
+    }
+    this.threads.forEach((z, k) => {
+      const mesh = this.threadMeshes[k];
+      if (mesh) mesh.visible = now >= z.t1 - 1e-6;
+    });
+  }
+
   rebuildPart(grid: Grid, now: number) {
     return this.builder.build(grid, now, this.cutaway, this.look === 'enhanced');
   }
@@ -784,6 +846,8 @@ export class CncScene {
 
   dispose() {
     this.showFinished(null);
+    this.clearThreads();
+    this.threadMat.dispose();
     this.controls.dispose();
     for (const d of this.disposables) d.dispose();
     for (const l of [this.ghost, this.feeds, this.rapids, this.current]) {

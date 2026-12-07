@@ -964,6 +964,7 @@ export class CncSimulator extends HTMLElement {
       this.updateFinished();
       const cutaway = this.$<HTMLInputElement>('.cutaway').checked;
       scene.spin(this.spinAngle, !cutaway);
+      scene.updateThreads(this.t);
       // part mesh at most meshHz, or while the yellow fade runs
       const fading = this.t - this.lastCutT < SIM_CONFIG.fadeSeconds + 0.5;
       if (
