@@ -34,6 +34,8 @@ ROUTE_ROLES: dict[tuple[str, str], str | set[str]] = {
     ("PUT", "/api/machines/{machine_id}/tools/{tool_id}"): {A, P},
     ("DELETE", "/api/machines/{machine_id}/tools/{tool_id}"): {A, P},
     ("GET", "/api/materials"): ANY_USER,
+    ("GET", "/api/milling/materials"): ANY_USER,
+    ("POST", "/api/milling/drill"): ANY_USER,
     ("POST", "/api/materials"): {A, E},
     ("PUT", "/api/materials/{material_id}"): {A, E},
     ("DELETE", "/api/materials/{material_id}"): {A, E},

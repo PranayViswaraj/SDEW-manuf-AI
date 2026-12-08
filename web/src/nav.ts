@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
   Box,
   Boxes,
+  CircleDot,
   Cpu,
   FileCode2,
   LayoutDashboard,
@@ -52,6 +53,13 @@ export const NAV: NavItem[] = [
     label: 'Drawing to program',
     description: 'Upload a drawing, enter its values, generate and send the program',
     icon: Wand2,
+    section: 'Engineering',
+  },
+  {
+    to: '/drill',
+    label: 'Drilling (VMC)',
+    description: 'Hole patterns for the FANUC 0i-MF machining centre: drill, ream, rigid tap, 3D simulation',
+    icon: CircleDot,
     section: 'Engineering',
   },
   {

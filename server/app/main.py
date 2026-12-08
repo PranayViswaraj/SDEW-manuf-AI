@@ -23,6 +23,7 @@ from app.api import (
     health,
     machines,
     materials,
+    milling,
     programs,
     runs,
     users,
@@ -125,6 +126,7 @@ def create_app(settings: Settings | None = None, configure_logging: bool = False
         drawings,
         generator,
         capability,
+        milling,
         bridges,
         bridge_ws,
     ):

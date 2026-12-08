@@ -179,8 +179,10 @@ def test_lmw_run_needs_feature_table_and_cycle_start_at_machine(
         r = c.post(f"/api/runs/{run['id']}/send").json()
         assert r["action"]["result"] == "ok", r["action"]
         wait_for(
-            lambda: "Press Cycle Start at the machine"
-            in " ".join(get_run(c, run["id"])["start_blockers"]),
+            lambda: (
+                "Press Cycle Start at the machine"
+                in " ".join(get_run(c, run["id"])["start_blockers"])
+            ),
             what="remote off message",
         )
         # Start is refused by the server (remote control off) ...
